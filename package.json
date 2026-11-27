@@ -1,0 +1,19 @@
+{
+  "name": "vincent-ai-assistant",
+  "version": "1.0.0",
+  "description": "Vincent d'Amérique AI Shopping Assistant",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "express": "^5.1.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.5.0"
+  }
+}

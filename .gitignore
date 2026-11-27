@@ -1,0 +1,39 @@
+# Dépendances Node.js
+node_modules/
+
+# Variables d'environnement et secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Journaux
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Fichiers temporaires
+tmp/
+temp/
+.cache/
+
+# Compilation
+dist/
+build/
+coverage/
+
+# Environnements de développement
+.vscode/
+.idea/
+
+# Fichiers système
+.DS_Store
+Thumbs.db
+
+# Fichiers audio et vidéo temporaires
+recordings/
+audio-temp/
+video-temp/

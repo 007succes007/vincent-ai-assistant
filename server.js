@@ -43,7 +43,7 @@ const ai = new GoogleGenAI({
 const MODEL =
   process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 
 // ==========================================
 // INTELLIGENCE VINCENT
@@ -722,19 +722,22 @@ config: {
     response = await ai.models.generateContent({
       model: MODEL,
       contents,
-      config: {
-        systemInstruction:
-          SYSTEM_PROMPT + `
+config: {
+  systemInstruction:
+    SYSTEM_PROMPT + `
 
-          Termine la conversation avec les données
-          déjà vérifiées.
+    Termine la conversation avec les données
+    déjà vérifiées.
 
-          Si aucun panier n'a été calculé avec succès,
-          ne confirme aucun ensemble ni prix final.
-          `,
-        temperature: 0.3,
-        maxOutputTokens: 2048
-      }
+    Si aucun panier n'a été calculé avec succès,
+    ne confirme aucun ensemble ni prix final.
+    `,
+  temperature: 0.3,
+  maxOutputTokens: 2048,
+  thinkingConfig: {
+    thinkingBudget: 0
+  }
+}
     });
 
     res.json(

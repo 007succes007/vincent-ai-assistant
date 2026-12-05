@@ -722,7 +722,7 @@ config: {
           `[PERF] SHOPIFY | ${call.name} | ${Math.round(performance.now() - toolStart)} ms`
         );
 
-        toolResponses.push({ toolResponses.push({
+        toolResponses.push({
           functionResponse: {
             ...(call.id ? { id: call.id } : {}),
             name: call.name,

@@ -1,4 +1,7 @@
-
+import {
+  verifyShopifyProxy,
+  limitProxyRequests
+} from "./shopify-proxy.js";
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -40,7 +43,7 @@ const ai = new GoogleGenAI({
 const MODEL =
   process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 
 // ==========================================
 // INTELLIGENCE VINCENT
@@ -492,7 +495,7 @@ app.post("/test/cart", authorize, async (req, res) => {
 // CONVERSATION VINCENT
 // ==========================================
 
-app.post("/chat", authorize, async (req, res) => {
+async function handleChat(req, res) {
 
   try {
 
@@ -751,8 +754,32 @@ app.post("/chat", authorize, async (req, res) => {
         "Vincent est temporairement indisponible."
     });
   }
+}
+
+// ==========================================
+// ROUTES CONVERSATIONNELLES
+// ==========================================
+
+// Tests internes PowerShell
+app.post("/chat", authorize, handleChat);
+
+// Vérification du proxy Shopify
+app.get("/proxy", verifyShopifyProxy, (req, res) => {
+  res.json({
+    status: "ok",
+    service: "Vincent AI",
+    version: VERSION,
+    proxy: true
+  });
 });
 
+// Conversation depuis la boutique Shopify
+app.post(
+  "/proxy",
+  verifyShopifyProxy,
+  limitProxyRequests,
+  handleChat
+);
 // ==========================================
 // DÉMARRAGE DU SERVEUR
 // ==========================================

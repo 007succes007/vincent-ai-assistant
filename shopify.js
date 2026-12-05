@@ -309,3 +309,205 @@ export async function testShopifyConnection() {
     url: data.shop.primaryDomain.url
   };
 }
+// ==========================================
+// CALCUL DU PANIER ET DES PROMOTIONS
+// ==========================================
+
+export async function calculateCart(
+  items,
+  language = "FR"
+) {
+  if (!Array.isArray(items) || !items.length || items.length > 20) {
+    throw new Error("Panier invalide");
+  }
+
+  const lines = items.map(item => {
+    const id = String(item.variantId || "");
+    const quantity = Number(item.quantity ?? 1);
+
+    if (!/^gid:\/\/shopify\/ProductVariant\/\d+$/.test(id)) {
+      throw new Error("Variante invalide");
+    }
+
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10) {
+      throw new Error("Quantité invalide");
+    }
+
+    return {
+      merchandiseId: id,
+      quantity
+    };
+  });
+
+  const query = `
+    mutation CalculateCart(
+      $input: CartInput!
+      $language: LanguageCode!
+    ) @inContext(country: CA, language: $language) {
+      cartCreate(input: $input) {
+        cart {
+          id
+          checkoutUrl
+          totalQuantity
+
+          cost {
+            subtotalAmount {
+              amount
+              currencyCode
+            }
+            totalAmount {
+              amount
+              currencyCode
+            }
+          }
+
+          lines(first: 50) {
+            nodes {
+              quantity
+
+              merchandise {
+                ... on ProductVariant {
+                  id
+                  title
+                  availableForSale
+
+                  price {
+                    amount
+                    currencyCode
+                  }
+
+                  product {
+                    id
+                    title
+                    handle
+                    onlineStoreUrl
+                  }
+                }
+              }
+
+              cost {
+                subtotalAmount {
+                  amount
+                }
+                totalAmount {
+                  amount
+                }
+              }
+
+              discountAllocations {
+                discountedAmount {
+                  amount
+                }
+              }
+            }
+          }
+        }
+
+        userErrors {
+          field
+          message
+        }
+      }
+    }
+  `;
+
+  const data = await shopifyQuery(query, {
+    language: language === "EN" ? "EN" : "FR",
+    input: {
+      buyerIdentity: {
+        countryCode: "CA"
+      },
+      lines
+    }
+  });
+
+  const result = data.cartCreate;
+
+  if (result.userErrors?.length) {
+    throw new Error(
+      result.userErrors
+        .map(error => error.message)
+        .join("; ")
+    );
+  }
+
+  if (!result.cart) {
+    throw new Error("Panier Shopify indisponible");
+  }
+
+  const cart = result.cart;
+
+  const requested = new Map();
+  const received = new Map();
+
+  for (const line of lines) {
+    requested.set(
+      line.merchandiseId,
+      (requested.get(line.merchandiseId) || 0) + line.quantity
+    );
+  }
+
+  for (const line of cart.lines.nodes) {
+    const variant = line.merchandise;
+
+    if (!variant.availableForSale) {
+      throw new Error("Article indisponible");
+    }
+
+    received.set(
+      variant.id,
+      (received.get(variant.id) || 0) + line.quantity
+    );
+  }
+
+  if (
+    requested.size !== received.size ||
+    [...requested].some(
+      ([id, qty]) => received.get(id) !== qty
+    )
+  ) {
+    throw new Error("Disponibilité du panier modifiée");
+  }
+
+  const products = cart.lines.nodes.map(line => {
+    const variant = line.merchandise;
+
+    return {
+      variantId: variant.id,
+      productId: variant.product.id,
+      title: variant.product.title,
+      variant: variant.title,
+      quantity: line.quantity,
+      regularPrice: Number(variant.price.amount),
+      finalLinePrice: Number(
+        line.cost.totalAmount.amount
+      ),
+      url: variant.product.onlineStoreUrl
+    };
+  });
+
+  const regularTotal = products.reduce(
+    (sum, item) =>
+      sum + Math.round(item.regularPrice * 100) * item.quantity,
+    0
+  ) / 100;
+
+  const subtotal = Number(
+    cart.cost.subtotalAmount.amount
+  );
+
+  return {
+    success: true,
+    cartId: cart.id,
+    checkoutUrl: cart.checkoutUrl,
+    currency: cart.cost.totalAmount.currencyCode,
+    quantity: cart.totalQuantity,
+    regularTotal,
+    savings: Math.round(
+      (regularTotal - subtotal) * 100
+    ) / 100,
+    subtotal,
+    total: Number(cart.cost.totalAmount.amount),
+    products
+  };
+}

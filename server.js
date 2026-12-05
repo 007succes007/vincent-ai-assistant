@@ -43,7 +43,7 @@ const ai = new GoogleGenAI({
 const MODEL =
   process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
-const VERSION = "1.4.0";
+const VERSION = "1.4.1";
 
 // ==========================================
 // INTELLIGENCE VINCENT
@@ -497,6 +497,14 @@ app.post("/test/cart", authorize, async (req, res) => {
 
 async function handleChat(req, res) {
 
+  const startedAt = performance.now();
+
+  res.once("finish", () => {
+    console.log(
+      `[PERF] TOTAL | ${Math.round(performance.now() - startedAt)} ms | HTTP ${res.statusCode}`
+    );
+  });
+
   try {
 
     const {
@@ -551,6 +559,8 @@ async function handleChat(req, res) {
 
     for (let round = 0; round < 8; round++) {
 
+      const geminiStart = performance.now();
+
       response = await ai.models.generateContent({
         model: MODEL,
         contents,
@@ -567,6 +577,10 @@ config: {
 
       const calls =
         response.functionCalls || [];
+
+      console.log(
+        `[PERF] GEMINI | Cycle ${round + 1} | ${Math.round(performance.now() - geminiStart)} ms | ${calls.length} outils`
+      );
 
       if (!calls.length) {
 
@@ -591,6 +605,8 @@ config: {
       const toolResponses = [];
 
       for (const call of calls) {
+
+        const toolStart = performance.now();
 
         let result;
 
@@ -702,7 +718,11 @@ config: {
           };
         }
 
-        toolResponses.push({
+       console.log(
+          `[PERF] SHOPIFY | ${call.name} | ${Math.round(performance.now() - toolStart)} ms`
+        );
+
+        toolResponses.push({ toolResponses.push({
           functionResponse: {
             ...(call.id ? { id: call.id } : {}),
             name: call.name,
@@ -717,28 +737,34 @@ config: {
       });
     }
 
-    // Réponse finale sans nouvel appel d'outil.
+// Réponse finale sans nouvel appel d'outil.
+
+    const finalGeminiStart = performance.now();
 
     response = await ai.models.generateContent({
       model: MODEL,
       contents,
-config: {
-  systemInstruction:
-    SYSTEM_PROMPT + `
+      config: {
+        systemInstruction:
+          SYSTEM_PROMPT + `
 
-    Termine la conversation avec les données
-    déjà vérifiées.
+          Termine la conversation avec les données
+          déjà vérifiées.
 
-    Si aucun panier n'a été calculé avec succès,
-    ne confirme aucun ensemble ni prix final.
-    `,
-  temperature: 0.3,
-  maxOutputTokens: 2048,
-  thinkingConfig: {
-    thinkingBudget: 0
-  }
-}
+          Si aucun panier n'a été calculé avec succès,
+          ne confirme aucun ensemble ni prix final.
+          `,
+        temperature: 0.3,
+        maxOutputTokens: 2048,
+        thinkingConfig: {
+          thinkingBudget: 0
+        }
+      }
     });
+
+    console.log(
+      `[PERF] GEMINI FINAL | ${Math.round(performance.now() - finalGeminiStart)} ms`
+    );
 
     res.json(
       formatResponse(

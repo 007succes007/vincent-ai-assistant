@@ -554,12 +554,15 @@ async function handleChat(req, res) {
       response = await ai.models.generateContent({
         model: MODEL,
         contents,
-        config: {
-          systemInstruction: SYSTEM_PROMPT,
-          temperature: 0.3,
-          maxOutputTokens: 2048,
-          tools
-        }
+config: {
+  systemInstruction: SYSTEM_PROMPT,
+  temperature: 0.3,
+  maxOutputTokens: 2048,
+  thinkingConfig: {
+    thinkingBudget: 0
+  },
+  tools
+}
       });
 
       const calls =

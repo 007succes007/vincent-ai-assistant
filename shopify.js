@@ -58,7 +58,41 @@ const PRODUCT_FIELDS = `
   vendor
   availableForSale
   onlineStoreUrl
+  styleNumber: metafield(namespace: "custom", key: "style_number") {
+    value
+  }
 
+  matchingStyles: metafield(namespace: "custom", key: "matching_styles") {
+    value
+  }
+
+  pattern: metafield(namespace: "custom", key: "google_pattern") {
+    value
+  }
+
+  primaryColor: metafield(namespace: "custom", key: "visual_primary_color") {
+    value
+  }
+
+  aiOccasions: metafield(namespace: "custom", key: "ai_occasions") {
+    value
+  }
+
+  aiStyle: metafield(namespace: "custom", key: "ai_style") {
+    value
+  }
+
+  texture: metafield(namespace: "custom", key: "visual_texture") {
+    value
+  }
+
+  fabricTechnologies: metafield(namespace: "custom", key: "fabric_technologies") {
+    value
+  }
+
+  visualFeatures: metafield(namespace: "custom", key: "visual_features") {
+    value
+  }
   featuredImage {
     url
     altText
@@ -118,7 +152,19 @@ const PRODUCT_FIELDS = `
 // ==========================================
 // FORMATAGE POUR VINCENT
 // ==========================================
+function parseList(value) {
+  if (!value) return [];
 
+  try {
+    const parsed = JSON.parse(value);
+
+    return Array.isArray(parsed)
+      ? parsed.filter(item => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
 function formatProduct(product) {
   if (!product) return null;
 
@@ -128,6 +174,17 @@ function formatProduct(product) {
     handle: product.handle,
     description: product.description,
     type: product.productType,
+        styling: {
+      styleNumber: product.styleNumber?.value || null,
+      matchingStyles: parseList(product.matchingStyles?.value),
+      pattern: product.pattern?.value || null,
+      primaryColor: product.primaryColor?.value || null,
+      occasions: parseList(product.aiOccasions?.value),
+      styles: parseList(product.aiStyle?.value),
+      texture: product.texture?.value || null,
+      fabricTechnologies: parseList(product.fabricTechnologies?.value),
+      visualFeatures: parseList(product.visualFeatures?.value)
+    },
     brand: product.vendor,
     available: product.availableForSale,
     url: product.onlineStoreUrl,

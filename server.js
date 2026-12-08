@@ -8,7 +8,12 @@ import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
 
 import VINCENT_CONTEXT from "./vincent-context.js";
-
+import {
+  TYPES,
+  RECIPES,
+  matchSuit,
+  patternKind
+} from "./vincent-styling.js";
 import {
   searchProducts,
   getProduct,
@@ -43,13 +48,47 @@ const ai = new GoogleGenAI({
 const MODEL =
   process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
-const VERSION = "1.5.0";
+const VERSION = "1.6.0";
 
 // ==========================================
 // INTELLIGENCE VINCENT
 // ==========================================
 
 const SYSTEM_PROMPT = VINCENT_CONTEXT + `
+# EXPERTISE STYLISTIQUE VDA
+
+Les classifications et recettes officielles sont :
+
+${JSON.stringify(TYPES)}
+
+${JSON.stringify(RECIPES)}
+
+Pour un party de bureau, privilegie un veston
+independant, une chemise de ville a motifs et
+un pantalon uni.
+
+Pour un mariage, privilegie un costume assorti
+et une chemise habillee unie.
+
+Utilise styling.styleNumber et styling.matchingStyles
+pour identifier les pieces assorties.
+
+La couleur exacte des variantes doit correspondre.
+
+Ne considere jamais deux pieces comme un costume
+assorti uniquement parce que leurs couleurs
+semblent similaires.
+
+Utilise styling.pattern pour identifier les motifs.
+Une valeur absente signifie que le motif est inconnu.
+
+Utilise les occasions, styles, textures et
+technologies disponibles pour personnaliser
+tes recommandations.
+
+Les preferences explicites du client priment sur
+les recettes stylistiques, mais jamais sur la
+disponibilite ou la compatibilite d'un costume.
 
 # UTILISATION DU CATALOGUE SHOPIFY
 
@@ -693,6 +732,53 @@ async function handleChat(req, res) {
           const items=args.items;
           const known=new Set([...products.values()].flatMap(p=>(p.variants||[]).filter(v=>v.available).map(v=>v.id)));
           if (!Array.isArray(items)||!items.length||items.length>8||items.some(i=>!i||!known.has(i.variantId)||!Number.isSafeInteger(i.quantity)||i.quantity<1||i.quantity>5)) throw new Error("Variantes invalides");
+          const selection = items.map(item => {
+  const product = [...products.values()].find(p =>
+    p.variants?.some(v => v.id === item.variantId)
+  );
+
+  const variant = product?.variants.find(
+    v => v.id === item.variantId
+  );
+
+  return { product, variant };
+});
+
+const suitBlazers = selection.filter(
+  s => s.product?.type === TYPES.suitBlazer
+);
+
+const suitPants = selection.filter(
+  s => s.product?.type === TYPES.suitPant
+);
+
+if (suitBlazers.length && suitPants.length) {
+  const compatible = (b, p) => matchSuit(
+    b.product,
+    p.product,
+    b.variant,
+    p.variant
+  );
+
+  const valid =
+    suitBlazers.every(b =>
+      suitPants.some(p => compatible(b, p))
+    ) &&
+    suitPants.every(p =>
+      suitBlazers.some(b => compatible(b, p))
+    );
+
+  if (!valid) {
+    results.set(call, {
+      success: false,
+      error: "SUIT_MISMATCH",
+      instruction:
+        "Recherche un veston et un pantalon de reference et couleur compatibles."
+    });
+
+    continue;
+  }
+}
           const key=JSON.stringify(["cart",args.language,items.map(i=>[i.variantId,i.quantity]).sort()]);
           if (!cache.has(key)) {
             if (calculations>=2) throw new Error("Limite de calcul");

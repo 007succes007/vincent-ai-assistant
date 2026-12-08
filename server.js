@@ -43,7 +43,7 @@ const ai = new GoogleGenAI({
 const MODEL =
   process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
-const VERSION = "1.4.2";
+const VERSION = "1.5.0";
 
 // ==========================================
 // INTELLIGENCE VINCENT
@@ -221,6 +221,17 @@ Il est preferable de proposer un bon ensemble
 et de l'ajuster avec le client plutot que de
 chercher trop longtemps une selection parfaite.
 
+# INTERFACE INTERACTIVE
+Si des tailles indispensables manquent, appelle ask_client immédiatement,
+sans recherche préalable. Demande seulement les champs manquants.
+Le budget est facultatif. Si une taille est inconnue, demande la grandeur
+et le poids; toute taille déduite est une estimation, jamais une garantie.
+Ne demande pas de nouveau une information déjà donnée.
+Pour une recommandation, calcule un panier complet, jamais un article
+isolé si le client demande un ensemble. Le serveur affiche directement
+le premier panier validé. Ne donne pas de prix de produits dans le texte libre.
+Utilise la langue du client. Pas de Markdown.
+
 # CONCLUSION DE LA VENTE
 
 Lorsque le client est satisfait de la proposition,
@@ -259,6 +270,19 @@ function authorize(req, res, next) {
 
 const tools = [{
   functionDeclarations: [
+    {
+      name: "ask_client",
+      description: "Demande uniquement les informations indispensables manquantes, via des champs interactifs.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          fields: { type: Type.ARRAY, items: { type: Type.STRING,
+            enum: ["jacket", "shirt", "pants", "height", "weight", "budget"] } },
+          language: { type: Type.STRING, enum: ["FR", "EN"] }
+        },
+        required: ["fields", "language"]
+      }
+    },
     {
       name: "search_products",
       description:
@@ -574,296 +598,127 @@ app.post("/test/cart", authorize, async (req, res) => {
 // CONVERSATION VINCENT
 // ==========================================
 
-async function handleChat(req, res) {
+// Les choix sont indicatifs; Shopify valide les variantes réelles.
+const FIELD_OPTIONS = {
+  jacket: ["36", "38", "40", "42", "44", "46", "48", "50", "52"],
+  shirt: ["XS", "S", "M", "L", "XL", "XXL", "3XL", "4XL"],
+  pants: ["28", "29", "30", "31", "32", "33", "34", "35", "36", "38", "40", "42", "44", "46"],
+  budget: ["150", "200", "250", "300", "500"]
+};
 
-  const startedAt = performance.now();
-
-  res.once("finish", () => {
-    console.log(
-      `[PERF] TOTAL | ${Math.round(performance.now() - startedAt)} ms | HTTP ${res.statusCode}`
-    );
-  });
-
-  try {
-
-    const {
-      message,
-      history = []
-    } = req.body || {};
-
-    if (
-      typeof message !== "string" ||
-      !message.trim() ||
-      message.length > 2000
-    ) {
-      return res.status(400).json({
-        error: "Message invalide"
-      });
+function budgetFromMessages(messages) {
+  let budget = null;
+  for (const text of messages) {
+    // Montants explicites en dollars ou associés au mot budget.
+    const matches = [...text.matchAll(/(?:budget\s*(?:de|of|:|=)?\s*\$?\s*(\d+(?:[.,]\d{1,2})?)|\$\s*(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s*(?:\$|CAD\b|dollars?\b))/gi)];
+    if (matches.length) {
+      const m = matches.at(-1);
+      const n = Number((m[1] || m[2] || m[3]).replace(",", "."));
+      if (Number.isFinite(n) && n > 0) budget = n;
     }
-
-    if (!Array.isArray(history)) {
-      return res.status(400).json({
-        error: "Historique invalide"
-      });
-    }
-
-    const contents = history
-      .filter(item =>
-        item &&
-        ["user", "model"].includes(item.role) &&
-        typeof item.text === "string"
-      )
-      .slice(-10)
-      .map(item => ({
-        role: item.role,
-        parts: [{
-          text: item.text.slice(0, 2000)
-        }]
-      }));
-
-    contents.push({
-      role: "user",
-      parts: [{
-        text: message.trim()
-      }]
-    });
-
-    const products = new Map();
-
-    let calculatedCart = null;
-    let response;
-
-    // Maximum de 8 cycles pour permettre
-    // les recherches et validations du panier.
-
-    for (let round = 0; round < 8; round++) {
-
-      const geminiStart = performance.now();
-
-      response = await ai.models.generateContent({
-        model: MODEL,
-        contents,
-config: {
-  systemInstruction: SYSTEM_PROMPT,
-  temperature: 0.3,
-  maxOutputTokens: 2048,
-  thinkingConfig: {
-    thinkingBudget: 0
-  },
-  tools
+  }
+  return budget;
 }
-      });
 
-      const calls =
-        response.functionCalls || [];
-
-      console.log(
-        `[PERF] GEMINI | Cycle ${round + 1} | ${Math.round(performance.now() - geminiStart)} ms | ${calls.length} outils`
-      );
-
-      if (!calls.length) {
-
-        return res.json(
-          formatResponse(
-            response,
-            products,
-            calculatedCart
-          )
-        );
-      }
-
-      const modelContent =
-        response.candidates?.[0]?.content;
-
-      if (!modelContent) {
-        throw new Error("Réponse Gemini invalide");
-      }
-
-      contents.push(modelContent);
-
-      const toolResponses = [];
-
-      for (const call of calls) {
-
-        const toolStart = performance.now();
-
-        let result;
-
-        try {
-
-          if (call.name === "calculate_cart") {
-
-            // Invalide tout ancien calcul avant
-            // une nouvelle tentative.
-
-            calculatedCart = null;
-
-            const requestedItems =
-              call.args?.items;
-
-            if (
-              !Array.isArray(requestedItems) ||
-              !requestedItems.length
-            ) {
-              throw new Error("Panier invalide");
-            }
-
-            // Vérifie que chaque variante provient
-            // du catalogue consulté dans cette requête.
-
-            const knownVariants = new Map();
-
-            for (const product of products.values()) {
-
-              for (const variant of product.variants || []) {
-
-                if (variant.available) {
-                  knownVariants.set(
-                    variant.id,
-                    variant
-                  );
-                }
-              }
-            }
-
-            for (const item of requestedItems) {
-
-              if (!knownVariants.has(item.variantId)) {
-                throw new Error(
-                  "Variante non vérifiée ou indisponible"
-                );
-              }
-            }
-
-            const cart = await executeTool(
-              call.name,
-              call.args
-            );
-
-            calculatedCart = cart;
-
-            result = {
-              success: true,
-              data: publicCartPricing(cart)
-            };
-
-            console.log(
-              "Cart calculated:",
-              cart.quantity,
-              "items —",
-              cart.total,
-              cart.currency
-            );
-
-          } else {
-
-            const data = await executeTool(
-              call.name,
-              call.args
-            );
-
-            const items = Array.isArray(data)
-              ? data
-              : data ? [data] : [];
-
-            for (const product of items) {
-
-              if (product.id && product.available) {
-
-                products.set(
-                  product.id,
-                  product
-                );
-              }
-            }
-
-            result = {
-              success: true,
-              data
-            };
-          }
-
-        } catch (error) {
-
-          console.error(
-            "Shopify tool failed:",
-            call.name
-          );
-
-          result = {
-            success: false,
-            error:
-              "Vérification Shopify impossible. Recherche une alternative ou demande une précision."
-          };
-        }
-
-       console.log(
-          `[PERF] SHOPIFY | ${call.name} | ${Math.round(performance.now() - toolStart)} ms`
-        );
-
-        toolResponses.push({
-          functionResponse: {
-            ...(call.id ? { id: call.id } : {}),
-            name: call.name,
-            response: result
-          }
-        });
-      }
-
-      contents.push({
-        role: "user",
-        parts: toolResponses
-      });
+async function handleChat(req, res) {
+  const startedAt = performance.now();
+  res.once("finish", () => console.log(`[PERF] TOTAL | ${Math.round(performance.now()-startedAt)} ms | HTTP ${res.statusCode}`));
+  try {
+    const { message, history = [], language } = req.body || {};
+    if (typeof message !== "string" || !message.trim() || message.length > 2000 || !Array.isArray(history)) {
+      return res.status(400).json({ error: "Message ou historique invalide" });
     }
-
-// Réponse finale sans nouvel appel d'outil.
-
-    const finalGeminiStart = performance.now();
-
-    response = await ai.models.generateContent({
-      model: MODEL,
-      contents,
-      config: {
-        systemInstruction:
-          SYSTEM_PROMPT + `
-
-          Termine la conversation avec les données
-          déjà vérifiées.
-
-          Si aucun panier n'a été calculé avec succès,
-          ne confirme aucun ensemble ni prix final.
-          `,
-        temperature: 0.3,
-        maxOutputTokens: 2048,
-        thinkingConfig: {
-          thinkingBudget: 0
-        }
+    const prior = history.filter(x => x && ["user", "model"].includes(x.role) && typeof x.text === "string").slice(-10);
+    const budget = budgetFromMessages([...prior.filter(x=>x.role === "user").map(x=>x.text), message]);
+    let fr = language !== "EN";
+    const contents = prior.map(x => ({role:x.role, parts:[{text:x.text.slice(0,2000)}]}));
+    contents.push({role:"user", parts:[{text:message.trim()}]});
+    const products = new Map();
+    const cache = new Map();
+    let searches = 0, calculations = 0;
+    let attemptedCatalog = false;
+    const send = (reply, cart = null, fields = []) => res.json({
+      assistant:"Vincent", version:VERSION, reply,
+      products:selectedProducts(products,cart), pricing:publicCartPricing(cart), fields
+    });
+    const fallback = () => send(fr ? "Je n’ai pas encore trouvé de sélection complète vérifiée. Pouvez-vous préciser votre besoin ou accepter une autre coupe ?" : "I haven't found a fully verified selection yet. Could you clarify your needs or consider another fit?");
+    for (let round=0; round<4; round++) {
+      const start = performance.now();
+      const response = await ai.models.generateContent({model:MODEL,contents,config:{
+        systemInstruction:SYSTEM_PROMPT + (budget === null ? "" : `\nPlafond détecté côté serveur : ${budget} CAD.`),
+        temperature:0.2,maxOutputTokens:1024,thinkingConfig:{thinkingBudget:0},tools
+      }});
+      const calls=response.functionCalls || [];
+      console.log(`[PERF] GEMINI | Cycle ${round+1} | ${Math.round(performance.now()-start)} ms | ${calls.length} outils`);
+      if (!calls.length) {
+        if (attemptedCatalog) return fallback();
+        const text=(response.text || "").replace(/\*\*/g, "").trim();
+        return send(text || (fr ? "Comment puis-je vous aider ?" : "How can I help?"));
       }
-    });
-
-    console.log(
-      `[PERF] GEMINI FINAL | ${Math.round(performance.now() - finalGeminiStart)} ms`
-    );
-
-    res.json(
-      formatResponse(
-        response,
-        products,
-        calculatedCart
-      )
-    );
-
-  } catch (error) {
-
-    console.error(
-      "Gemini error:",
-      error.status || error.name
-    );
-
-    res.status(500).json({
-      error:
-        "Vincent est temporairement indisponible."
-    });
+      const modelContent=response.candidates?.[0]?.content;
+      if (!modelContent) throw new Error("Réponse Gemini invalide");
+      contents.push(modelContent);
+      const question=calls.find(c=>c.name === "ask_client");
+      if (question) {
+        fr=question.args?.language !== "EN";
+        const keys=[...new Set(Array.isArray(question.args?.fields)?question.args.fields:[])].filter(k=>Object.hasOwn(FIELD_OPTIONS,k)||["height","weight"].includes(k)).slice(0,6);
+        if (keys.length) return send(fr ? "Pour mieux vous conseiller, indiquez-moi ces quelques informations." : "To help you find the right fit, please select the following details.",null,keys.map(key=>({key,options:FIELD_OPTIONS[key]||[],optional:key==="budget",allowUnknown:["jacket","shirt","pants"].includes(key)})));
+      }
+      const results = new Map();
+      const readCalls=calls.filter(c=>["search_products","get_product","get_collection"].includes(c.name));
+      await Promise.all(readCalls.map(async call=>{
+        attemptedCatalog=true;
+        const t=performance.now();
+        const args=call.args||{};
+        fr=args.language!=="EN";
+        const key=JSON.stringify([call.name,args.query||args.handle,args.language]);
+        try {
+          if (!cache.has(key)) {
+            if (searches>=4) throw new Error("Limite de recherche");
+            searches++;
+            cache.set(key,executeTool(call.name,args));
+          }
+          const data=await cache.get(key);
+          for (const product of Array.isArray(data)?data:data?[data]:[]) if(product.id && product.available) products.set(product.id,product);
+          results.set(call,{success:true,data});
+        } catch { results.set(call,{success:false,error:"Recherche indisponible ou limite atteinte"}); }
+        console.log(`[PERF] SHOPIFY | ${call.name} | ${Math.round(performance.now()-t)} ms`);
+      }));
+      for (const call of calls.filter(c=>c.name==="calculate_cart")) {
+        attemptedCatalog=true;
+        const t=performance.now();
+        try {
+          const args=call.args||{};
+          fr=args.language!=="EN";
+          const items=args.items;
+          const known=new Set([...products.values()].flatMap(p=>(p.variants||[]).filter(v=>v.available).map(v=>v.id)));
+          if (!Array.isArray(items)||!items.length||items.length>8||items.some(i=>!i||!known.has(i.variantId)||!Number.isSafeInteger(i.quantity)||i.quantity<1||i.quantity>5)) throw new Error("Variantes invalides");
+          const key=JSON.stringify(["cart",args.language,items.map(i=>[i.variantId,i.quantity]).sort()]);
+          if (!cache.has(key)) {
+            if (calculations>=2) throw new Error("Limite de calcul");
+            calculations++;
+            cache.set(key,executeTool(call.name,args));
+          }
+          const cart=await cache.get(key);
+          const total=Number(cart?.total);
+          if (!cart || !Array.isArray(cart.products)||!cart.products.length||!Number.isFinite(total)||total<0) throw new Error("Panier invalide");
+          if (budget!==null && total>budget) {
+            results.set(call,{success:false,error:"Budget dépassé",total,budget});
+          } else {
+            const price=new Intl.NumberFormat(fr?"fr-CA":"en-CA",{style:"currency",currency:cart.currency||"CAD"}).format(total);
+            const lines=cart.products.map(p=>`${p.title} — ${p.variant || ""} × ${p.quantity}`).join("\n");
+            console.log(`[PERF] SHOPIFY | calculate_cart | ${Math.round(performance.now()-t)} ms | accepted`);
+            return send(fr ? `Voici votre sélection :\n${lines}\n\nTotal estimé : ${price} avant taxes. Livraison et retours gratuits. Vous pouvez ajouter votre sélection au panier.` : `Here is your selection:\n${lines}\n\nEstimated total: ${price} before tax. Free shipping and returns. You can add your selection to your cart.`,cart);
+          }
+        } catch { results.set(call,{success:false,error:"Calcul impossible ou limite atteinte"}); }
+        console.log(`[PERF] SHOPIFY | calculate_cart | ${Math.round(performance.now()-t)} ms`);
+      }
+      contents.push({role:"user",parts:calls.map(call=>({functionResponse:{...(call.id?{id:call.id}:{}),name:call.name,response:results.get(call)||{success:false,error:"Outil non exécuté"}}}))});
+    }
+    return fallback();
+  } catch(error) {
+    console.error("Gemini error:",error.status||error.name);
+    return res.status(500).json({error:"Vincent est temporairement indisponible."});
   }
 }
 

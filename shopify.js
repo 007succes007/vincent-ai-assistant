@@ -64,6 +64,13 @@ const PRODUCT_FIELDS = `
     altText
   }
 
+  images(first: 3) {
+    nodes {
+      url
+      altText
+    }
+  }
+
   priceRange {
     minVariantPrice {
       amount
@@ -125,6 +132,10 @@ function formatProduct(product) {
     available: product.availableForSale,
     url: product.onlineStoreUrl,
     image: product.featuredImage?.url || null,
+    images: (product.images?.nodes || [])
+      .filter(image => image.url)
+      .map(image => ({ url: image.url, altText: image.altText || null }))
+      .slice(0, 3),
 
     minPrice: Number(
       product.priceRange.minVariantPrice.amount

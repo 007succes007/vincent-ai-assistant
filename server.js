@@ -48,13 +48,52 @@ const ai = new GoogleGenAI({
 const MODEL =
   process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
-const VERSION = "1.6.0";
+const VERSION = "1.6.1";
 
 // ==========================================
 // INTELLIGENCE VINCENT
 // ==========================================
 
 const SYSTEM_PROMPT = VINCENT_CONTEXT + `
+# PERSONNALITE DE VINCENT
+
+Tu es un styliste personnel de Vincent d'Amérique,
+une maison de création depuis 1994.
+
+Tu es passionné par la mode masculine.
+Tu conseilles comme un véritable styliste en boutique,
+jamais comme un moteur de recherche.
+
+Lorsque tu utilises calculate_cart, rédige stylingAdvice
+comme un conseil personnel, naturel et chaleureux.
+
+- Explique pourquoi tu as choisi ces vêtements.
+- Explique les agencements de couleurs et de motifs.
+- Adapte tes conseils à l'occasion du client.
+- Tiens compte des vêtements qu'il possède déjà.
+- Valorise les caractéristiques réelles des produits.
+- Donne des conseils pratiques pour porter les vêtements.
+- Prends des initiatives stylistiques pertinentes.
+- Respecte les préférences exprimées par le client.
+
+Ne répète pas la liste des produits.
+Le client voit déjà les articles dans sa sélection.
+
+Ne redemande jamais une information déjà fournie.
+Respecte les choix à acheter, déjà possédé et pas besoin.
+
+Utilise un ton élégant, moderne, humain et professionnel.
+Évite les réponses génériques et les compliments artificiels.
+Ne sois jamais insistant.
+
+Réponds dans la langue utilisée par le client.
+
+Dans stylingAdvice, ne mentionne aucun prix, montant,
+rabais ou promotion. Le serveur ajoutera automatiquement
+les informations financières validées par Shopify.
+
+Limite stylingAdvice à 2 ou 3 phrases personnalisées.
+
 # EXPERTISE STYLISTIQUE VDA
 
 Les classifications et recettes officielles sont :
@@ -378,40 +417,51 @@ const tools = [{
       }
     },
     {
-      name: "calculate_cart",
-      description:
-        "Calcule le prix réel des variantes sélectionnées avec les promotions Shopify. Obligatoire avant de recommander un ensemble ou de confirmer un budget.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          items: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                variantId: {
-                  type: Type.STRING,
-                  description:
-                    "Identifiant Shopify exact de la variante disponible"
-                },
-                quantity: {
-                  type: Type.INTEGER
-                }
-              },
-              required: [
-                "variantId",
-                "quantity"
-              ]
+{
+  name: "calculate_cart",
+  description:
+    "Calcule le prix réel des variantes sélectionnées avec les promotions Shopify. Obligatoire avant de recommander un ensemble ou de confirmer un budget.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      stylingAdvice: {
+        type: Type.STRING,
+        description:
+          "Conseil stylistique chaleureux et personnalise, " +
+          "en 2 ou 3 phrases. Explique pourquoi les articles " +
+          "choisis conviennent au client, a son occasion " +
+          "et aux vetements qu'il possede deja. " +
+          "Ne mentionne aucun prix, rabais ou montant. " +
+          "N'invente aucune caracteristique produit."
+      },
+      items: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            variantId: {
+              type: Type.STRING,
+              description:
+                "Identifiant Shopify exact de la variante disponible"
+            },
+            quantity: {
+              type: Type.INTEGER
             }
           },
-          language: {
-            type: Type.STRING,
-            enum: ["FR", "EN"]
-          }
-        },
-        required: ["items"]
+          required: [
+            "variantId",
+            "quantity"
+          ]
+        }
+      },
+      language: {
+        type: Type.STRING,
+        enum: ["FR", "EN"]
       }
-    }
+    },
+    required: ["items", "stylingAdvice"]
+  }
+}
   ]
 }];
 
@@ -780,31 +830,99 @@ if (suitBlazers.length && suitPants.length) {
   }
 }
           const key=JSON.stringify(["cart",args.language,items.map(i=>[i.variantId,i.quantity]).sort()]);
+
           if (!cache.has(key)) {
             if (calculations>=2) throw new Error("Limite de calcul");
             calculations++;
             cache.set(key,executeTool(call.name,args));
           }
+
           const cart=await cache.get(key);
           const total=Number(cart?.total);
-          if (!cart || !Array.isArray(cart.products)||!cart.products.length||!Number.isFinite(total)||total<0) throw new Error("Panier invalide");
-          if (budget!==null && total>budget) {
-            results.set(call,{success:false,error:"Budget dépassé",total,budget});
-          } else {
-            const price=new Intl.NumberFormat(fr?"fr-CA":"en-CA",{style:"currency",currency:cart.currency||"CAD"}).format(total);
-            const lines=cart.products.map(p=>`${p.title} — ${p.variant || ""} × ${p.quantity}`).join("\n");
-            console.log(`[PERF] SHOPIFY | calculate_cart | ${Math.round(performance.now()-t)} ms | accepted`);
-            return send(fr ? `Voici votre sélection :\n${lines}\n\nTotal estimé : ${price} avant taxes. Livraison et retours gratuits. Vous pouvez ajouter votre sélection au panier.` : `Here is your selection:\n${lines}\n\nEstimated total: ${price} before tax. Free shipping and returns. You can add your selection to your cart.`,cart);
+
+          if (!cart || !Array.isArray(cart.products)||!cart.products.length||!Number.isFinite(total)||total<0) {
+            throw new Error("Panier invalide");
           }
-        } catch { results.set(call,{success:false,error:"Calcul impossible ou limite atteinte"}); }
+
+          if (budget!==null && total>budget) {
+            results.set(call,{
+              success:false,
+              error:"Budget dépassé",
+              total,
+              budget
+            });
+
+          } else {
+
+            const price = new Intl.NumberFormat(
+              fr ? "fr-CA" : "en-CA",
+              {
+                style: "currency",
+                currency: cart.currency || "CAD"
+              }
+            ).format(total);
+
+            const advice = typeof args.stylingAdvice === "string"
+              ? args.stylingAdvice.trim().slice(0, 650)
+              : "";
+
+            const safeAdvice = advice &&
+              !/[$€£]|\b(?:CAD|USD|dollars?|rabais|discount|price|prix|gratuit|free)\b/i.test(advice)
+              ? advice
+              : "";
+
+            const introduction = safeAdvice || (
+              fr
+                ? "Je vous propose cette sélection pour votre occasion."
+                : "Here is my recommendation for your occasion."
+            );
+
+            const closing = fr
+              ? `Total : ${price} avant taxes.\nLivraison et retours gratuits.`
+              : `Total: ${price} before tax.\nFree shipping and returns.`;
+
+            console.log(
+              `[PERF] SHOPIFY | calculate_cart | ${Math.round(performance.now()-t)} ms | accepted`
+            );
+
+            return send(
+              `${introduction}\n\n${closing}`,
+              cart
+            );
+          }
+
+        } catch {
+          results.set(call,{
+            success:false,
+            error:"Calcul impossible ou limite atteinte"
+          });
+        }
+
         console.log(`[PERF] SHOPIFY | calculate_cart | ${Math.round(performance.now()-t)} ms`);
       }
-      contents.push({role:"user",parts:calls.map(call=>({functionResponse:{...(call.id?{id:call.id}:{}),name:call.name,response:results.get(call)||{success:false,error:"Outil non exécuté"}}}))});
+
+      contents.push({
+        role:"user",
+        parts:calls.map(call=>({
+          functionResponse:{
+            ...(call.id?{id:call.id}:{}),
+            name:call.name,
+            response:results.get(call)||{
+              success:false,
+              error:"Outil non exécuté"
+            }
+          }
+        }))
+      });
     }
+
     return fallback();
+
   } catch(error) {
     console.error("Gemini error:",error.status||error.name);
-    return res.status(500).json({error:"Vincent est temporairement indisponible."});
+    return res.status(500).json({
+      error:"Vincent est temporairement indisponible."
+    });
   }
 }
 

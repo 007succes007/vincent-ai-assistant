@@ -414,10 +414,9 @@ const tools = [{
           }
         },
         required: ["handle"]
-      }
-    },
+     },
     {
-  name: "calculate_cart",
+      name: "calculate_cart",
   description:
     "Calcule le prix réel des variantes sélectionnées avec les promotions Shopify. Obligatoire avant de recommander un ensemble ou de confirmer un budget.",
   parameters: {

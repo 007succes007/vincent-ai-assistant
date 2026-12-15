@@ -414,7 +414,8 @@ const tools = [{
           }
         },
         required: ["handle"]
-     },
+      }
+    },
     {
       name: "calculate_cart",
   description:

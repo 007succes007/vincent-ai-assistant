@@ -8,6 +8,7 @@ import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
 
 import VINCENT_CONTEXT from "./vincent-context.js";
+import { createSupportHandler } from "./customer-support.js";
 import {
   TYPES,
   RECIPES,
@@ -48,7 +49,7 @@ const ai = new GoogleGenAI({
 const MODEL =
   process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
-const VERSION = "1.6.1";
+const VERSION = "1.7.0";
 
 // ==========================================
 // INTELLIGENCE VINCENT
@@ -942,6 +943,14 @@ app.get("/proxy", verifyShopifyProxy, (req, res) => {
   });
 });
 
+// Isolated assistance: no Shopify Admin access, session tokens or transaction tools.
+app.post("/proxy/support", verifyShopifyProxy, (req,res,next) => {
+  if (process.env.VINCENT_SUPPORT_ENABLED !== "true") {
+    return res.status(503).json({status:"unavailable"});
+  }
+  next();
+}, limitProxyRequests, createSupportHandler({ai, model:MODEL}));
+
 // Conversation depuis la boutique Shopify
 app.post(
   "/proxy",
@@ -959,3 +968,4 @@ app.listen(PORT, "0.0.0.0", () => {
     `Vincent AI Assistant v${VERSION} online — port ${PORT}`
   );
 });
+

@@ -5,7 +5,7 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node stage-server.js"
   },
   "engines": {
     "node": "22.x"

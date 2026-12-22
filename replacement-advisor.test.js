@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {toCandidate,createReadOnlyCatalog,adviseReplacement,desiredSize,sizeMatches} from "./replacement-advisor.js";
-const p={id:"gid://shopify/Product/1",title:"Chemise",productType:"CLASSIC LS SHIRT / CHEM. ML HABILLEE",status:"ACTIVE",onlineStoreUrl:"https://vincentdamerique.com/products/test",featuredMedia:{preview:{image:{url:"https://cdn.shopify.com/example.jpg"}}}};
+const p={id:"gid://shopify/Product/1",title:"Chemise",handle:"test",productType:"CLASSIC LS SHIRT / CHEM. ML HABILLEE",status:"ACTIVE",onlineStoreUrl:"https://vincentdamerique.com/products/test",featuredMedia:{preview:{image:{url:"https://cdn.shopify.com/example.jpg"}}}};
 const stock=n=>({quantities:[{name:"available",quantity:n}]});
-const v={id:"gid://shopify/ProductVariant/2",title:"NOIR / L",price:"88.00",availableForSale:true,sellableOnlineQuantity:2,inventoryItem:{tracked:true,web:stock(0),warehouse:stock(2)}};
+const v={id:"gid://shopify/ProductVariant/2",title:"NOIR / L",sku:"00100000001",price:"88.00",availableForSale:true,sellableOnlineQuantity:2,inventoryItem:{tracked:true,web:stock(0),warehouse:stock(2)}};
 test("uses only tracked stock at verified locations and safe image",()=>{
  assert.equal(toCandidate(p,v,"shirt").stock,"verified");
  assert.equal(toCandidate(p,{...v,inventoryItem:{tracked:true,web:stock(0),warehouse:stock(0)}},"shirt"),null);
@@ -20,15 +20,44 @@ test("scope preflight rejects write or order access and refuses all other stores
 test("only fixed reads; model cannot invent products or access order",async()=>{
  const calls=[];
  const catalog=createReadOnlyCatalog({env:{VINCENT_TEST_SHOPIFY_TOKEN:"test"},fetchImpl:async(url,opts)=>{
+  if(opts.method==="GET"){
+   assert.equal(url,"https://vincentdamerique.com/products/test.js");assert.equal(opts.headers["X-Shopify-Access-Token"],undefined);
+   return {ok:true,json:async()=>({id:1,handle:"test",variants:[{id:2,title:"NOIR / L",sku:v.sku,available:true}],images:["https://cdn.shopify.com/example.jpg"]})};
+  }
   const {query,variables}=JSON.parse(opts.body);calls.push({query,variables});
   let data=query.includes("QAReadOnlyScope")?{shop:{myshopifyDomain:"vincentdamerique.myshopify.com",currencyCode:"CAD"},currentAppInstallation:{accessScopes:["read_products","read_inventory","read_locations"].map(handle=>({handle}))}}:query.includes("QAReplacementCatalog")?{products:{nodes:[p]}}:query.includes("QAReplacementVariants")?{product:{...p,variants:{nodes:[v]}}}:{productVariant:{...v,product:p}};
   return {ok:true,json:async()=>({data})};
  }});
  let modelInput;
  const r=await adviseReplacement({body:{category:"shirt",message:"Je veux une taille L",sessionToken:"secret",order:{name:"private"}},catalog,model:"test",ai:{models:{generateContent:async input=>{modelInput=input;return {text:JSON.stringify({reply:"Voici une option.",picks:[0,999,0]})};}}}});
- assert.equal(r.products.length,1);assert.equal(r.products[0].variantId,v.id);assert.equal(r.engine,"gemini");
+ assert.equal(r.products.length,1);assert.equal(r.products[0].variantId,v.id);assert.equal(r.products[0].sku,v.sku);assert.equal(r.products[0].storefrontVerified,true);assert.equal(r.engine,"gemini");
  assert.doesNotMatch(JSON.stringify(modelInput),/secret|private|gid:\/\/shopify|warehouse/);
  assert.ok(calls.every(c=>c.query.startsWith("query ")));
  assert.equal((await catalog.verify("shirt",v.id)).variantId,v.id);
  const rejected=await adviseReplacement({body:{category:"shirt",message:"code 123456"},catalog,ai:null});assert.equal(rejected.status,"private_input");
+});
+
+test("rejects unavailable, unrelated and mismatched public storefront products",async()=>{
+ let publicData={id:1,handle:"test",variants:[{id:2,title:"NOIR / L",sku:v.sku,available:true}],images:["https://cdn.shopify.com/example.jpg"]};
+ const cat=createReadOnlyCatalog({env:{VINCENT_TEST_SHOPIFY_TOKEN:"test"},fetchImpl:async(url,opts)=>{
+  if(opts.method==="GET")return {ok:true,json:async()=>publicData};
+  const {query}=JSON.parse(opts.body);
+  return {ok:true,json:async()=>({data:query.includes("QAReadOnlyScope")?{shop:{myshopifyDomain:"vincentdamerique.myshopify.com",currencyCode:"CAD"},currentAppInstallation:{accessScopes:["read_products","read_inventory","read_locations"].map(handle=>({handle}))}}:{productVariant:{...v,product:p}}})};
+ }});
+ assert.equal((await cat.verify("shirt",v.id)).storefrontVerified,true);
+ const good=publicData;
+ for(const invalid of [{...good,id:999},{...good,variants:[{...good.variants[0],available:false}]},{...good,variants:[{...good.variants[0],sku:"WRONG"}]},{...good,images:["https://cdn.shopify.com/wrong.jpg"]},{...good,variants:[...good.variants,{id:3,title:"BLEU / L"}]}]){
+  publicData=invalid;assert.equal(await cat.verify("shirt",v.id),null);
+ }
+});
+test("rejects invented model prose and invalid IDs, wrong size and colour",async()=>{
+ const c={...toCandidate(p,v,"shirt"),storefrontVerified:true};
+ const cat={configured:true,search:async()=>[c],verify:async()=>c};
+ const ai={models:{generateContent:async()=>({text:JSON.stringify({reply:"Modèle inventé 999 disponible",picks:[0,999]})})}};
+ const body={category:"shirt",language:"FR",message:"Taille L. Couleur souhaitée : Noir."};
+ const good=await adviseReplacement({body,catalog:cat,ai,model:"test"});
+ assert.equal(good.products.length,1);assert.doesNotMatch(good.reply,/inventé|999/);
+ for(const message of ["Taille M. Couleur souhaitée : Noir.","Taille L. Couleur souhaitée : Marine."]){
+  const r=await adviseReplacement({body:{...body,message},catalog:cat,ai,model:"test"});assert.equal(r.products.length,0);
+ }
 });

@@ -35,7 +35,7 @@ const qaFetch=async(url,options)=>{
  return result;
 };
 const liveCatalog=createReadOnlyCatalog({fetchImpl:qaFetch});
-const catalog=protectedMode&&liveCatalog.configured?liveCatalog:fixtureCatalog;
+const catalog=protectedMode?liveCatalog:fixtureCatalog;
 const clientAI=hasGemini?new (await import("@google/genai")).GoogleGenAI({apiKey:process.env.VINCENT_TEST_GEMINI_API_KEY}):null;
 // Default minimal thinking on Flash-Lite. Do not send removed 2.5 sampling/budget options.
 const actualAI=clientAI?{models:{generateContent:async (request)=>{

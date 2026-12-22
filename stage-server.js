@@ -9,7 +9,30 @@ const code=process.env.VINCENT_TEST_ACCESS_CODE||"";
 const protectedMode=code.length>=16;
 const hasGemini=protectedMode&&Boolean(process.env.VINCENT_TEST_GEMINI_API_KEY);
 const model=hasGemini?(process.env.VINCENT_TEST_GEMINI_MODEL||"gemini-2.5-flash"):"fixture-v1";
-const liveCatalog=createReadOnlyCatalog();
+// Diagnostics are bounded and never log tokens, raw requests, or response bodies.
+const qaService=process.env.RAILWAY_SERVICE_NAME==="vincent-ai-test";
+const qaFetch=async(url,options)=>{
+ const auth=String(url).endsWith("/admin/oauth/access_token");
+ let operation=auth?"auth":"graphql";
+ if(!auth){try{operation=JSON.parse(options.body).query.match(/^query\s+(QA[A-Za-z]+)/)?.[1]||"graphql";}catch{}}
+ const result=await fetch(url,options);
+ if(qaService){
+  let errors=[];
+  if(!auth){
+   try{
+    const body=await result.clone().json();
+    errors=(body.errors||[]).slice(0,4).map(e=>{
+     const code=String(e.extensions?.code||"").replace(/[^A-Za-z_]/g,"").slice(0,40);
+     const field=String(e.extensions?.fieldName||"").replace(/[^A-Za-z0-9_]/g,"").slice(0,60);
+     return {code,field};
+    });
+   }catch{}
+  }
+  console.log("[QA-CATALOG] "+JSON.stringify({operation,http:result.status,errors}));
+ }
+ return result;
+};
+const liveCatalog=createReadOnlyCatalog({fetchImpl:qaFetch});
 const catalog=protectedMode&&liveCatalog.configured?liveCatalog:fixtureCatalog;
 const actualAI=hasGemini?new (await import("@google/genai")).GoogleGenAI({apiKey:process.env.VINCENT_TEST_GEMINI_API_KEY}):null;
 const simAI={models:{generateContent:async({config,contents})=>{
@@ -39,9 +62,20 @@ const server=http.createServer(async(req,res)=>{
   try{
     let raw="";for await(const chunk of req){raw+=chunk;if(raw.length>12000)return send(res,413,{status:"invalid_input"});}
     const body=JSON.parse(raw);let status=200;
-    if(req.url==="/test/replacements")try{return send(res,200,await adviseReplacement({body,catalog,ai:actualAI,model}));}catch(error){console.warn("[TEST] Recommendation unavailable",error.message==="catalog_scope_rejected"?"scope_rejected":"request_failed");return send(res,503,{status:"unavailable"});}
+    if(req.url==="/test/replacements")try{return send(res,200,await adviseReplacement({body,catalog,ai:actualAI,model}));}catch(error){console.warn("[TEST] Recommendation unavailable",JSON.stringify(safeErrorCode(error)));return send(res,503,{status:"unavailable"});}
     if(req.url==="/test/replacement-verify")try{const product=await catalog.verify(body.category,body.variantId);return product?send(res,200,{status:"ok",product}):send(res,404,{status:"not_available"});}catch{return send(res,503,{status:"unavailable"});}
     return await handler({body},{set:(k,v)=>res.setHeader(k,v),status(n){status=n;return this;},json(data){return send(res,status,data);}});
   }catch{return send(res,400,{status:"invalid_input"});}
 });
-server.listen(port,"::",()=>console.log("Vincent isolated test listening",port));
+function safeErrorCode(error){
+ const known=["catalog_auth","catalog_unavailable","catalog_scope_rejected","catalog_not_configured","model_response","not_allowed"];
+ return {code:known.includes(error?.message)?error.message:"other",http:Number.isInteger(error?.status)?error.status:null,name:["TimeoutError","AbortError","TypeError","Error","ApiError","SyntaxError"].includes(error?.name)?error.name:"unknown"};
+}
+async function qaAdvisorSmoke(){
+ if(!qaService||!protectedMode||!catalog.configured||!actualAI)return;
+ try{
+  const c=await adviseReplacement({body:{category:"shirt",message:"Je souhaite échanger ma chemise pour une chemise à manches longues, taille L, plutôt sobre. Proposez-moi une option disponible.",language:"FR",topic:"returns",history:[]},catalog,ai:actualAI,model});
+  console.log("[QA-ADVISOR] "+JSON.stringify({status:c.status,engine:c.engine,stock:c.stock,count:c.products?.length||0}));
+ }catch(e){console.warn("[QA-ADVISOR] FAIL "+JSON.stringify(safeErrorCode(e)));}
+}
+server.listen(port,"::",()=>{console.log("Vincent isolated test listening",port);void qaAdvisorSmoke();});

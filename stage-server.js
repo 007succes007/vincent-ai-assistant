@@ -18,10 +18,10 @@ const simAI={models:{generateContent:async({config,contents})=>{
   const returns=/\b(?:retour(?:ner|s)?|remboursement|return(?:s|ing)?|refund)\b/.test(input);
   const exchange=/\b(?:echange(?:r|s)?|exchange(?:s|ing)?|remplacement|replacement)\b/.test(input);
   const size=/\b(?:taille|size|fit|coupe|serre|tight|large|loose)\b/.test(input);
-  const text=returns&&exchange?(en?"I can help with either option. Choose the item in Customer Care, then select a refund or exchange.":"Je peux vous guider pour les deux options. Choisissez l’article concerné dans Customer Care, puis le remboursement ou l’échange.")
-    :returns?(en?"Of course, I can guide you through your return. Use Return an item to view eligible items and choose the refund option.":"Bien sûr, je peux vous aider avec votre retour. Utilisez Retourner un article pour consulter les articles admissibles et choisir le remboursement.")
-    :exchange||size?(en?"I can help you find another size or colour. Use the exchange options in Customer Care to see available replacements.":"Je peux vous aider à trouver une autre taille ou couleur. Consultez les options d’échange dans Customer Care pour voir les remplacements disponibles.")
-    :(en?"I can help you with tracking, a return or an exchange. What would you like to do?":"Je peux vous accompagner pour le suivi d’une commande, un retour ou un échange. Que souhaitez-vous faire ?");
+  const text=returns&&exchange?(en?"Choose the item, then a refund or an exchange.":"Choisissez l’article, puis le remboursement ou l’échange.")
+    :returns?(en?"Choose Return an item to get started.":"Cliquez sur Retourner un article pour commencer.")
+    :exchange||size?(en?"Let's find the right fit. Choose Exchange an item.":"Trouvons la bonne taille. Choisissez Échanger un article.")
+    :(en?"What can I help you with?":"Que puis-je faire pour vous ?");
   return {text:(en?"TEST — ":"TEST — ")+text};
 }}};
 const handler=createSupportHandler({ai:actualAI||simAI,model});

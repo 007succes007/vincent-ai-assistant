@@ -8,7 +8,9 @@ const port=Number(process.env.PORT)||8080;
 const code=process.env.VINCENT_TEST_ACCESS_CODE||"";
 const protectedMode=code.length>=16;
 const hasGemini=protectedMode&&Boolean(process.env.VINCENT_TEST_GEMINI_API_KEY);
-const model=hasGemini?(process.env.VINCENT_TEST_GEMINI_MODEL||"gemini-2.5-flash"):"fixture-v1";
+const requestedModel=process.env.VINCENT_TEST_GEMINI_MODEL;
+// Gemini 2.5 Flash was retired; use the official low-latency replacement in QA.
+const model=hasGemini?(!requestedModel||requestedModel==="gemini-2.5-flash"?"gemini-3.5-flash-lite":requestedModel):"fixture-v1";
 // Diagnostics are bounded and never log tokens, raw requests, or response bodies.
 const qaService=process.env.RAILWAY_SERVICE_NAME==="vincent-ai-test";
 const qaFetch=async(url,options)=>{
@@ -34,7 +36,15 @@ const qaFetch=async(url,options)=>{
 };
 const liveCatalog=createReadOnlyCatalog({fetchImpl:qaFetch});
 const catalog=protectedMode&&liveCatalog.configured?liveCatalog:fixtureCatalog;
-const actualAI=hasGemini?new (await import("@google/genai")).GoogleGenAI({apiKey:process.env.VINCENT_TEST_GEMINI_API_KEY}):null;
+const clientAI=hasGemini?new (await import("@google/genai")).GoogleGenAI({apiKey:process.env.VINCENT_TEST_GEMINI_API_KEY}):null;
+// Default minimal thinking on Flash-Lite. Do not send removed 2.5 sampling/budget options.
+const actualAI=clientAI?{models:{generateContent:async (request)=>{
+ const config={...request.config};
+ if(/^gemini-[3-9]\./.test(model)){delete config.temperature;delete config.topP;delete config.topK;delete config.thinkingConfig;}
+ const result=await clientAI.models.generateContent({...request,config});
+ if(qaService)console.log("[QA-GEMINI] "+JSON.stringify({model,version:result.modelVersion||null,ok:true}));
+ return result;
+}}}:null;
 const simAI={models:{generateContent:async({config,contents})=>{
   const en=config.systemInstruction.includes("Langue : EN");
   const input=String(contents?.at(-1)?.parts?.[0]?.text||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
@@ -75,7 +85,7 @@ async function qaAdvisorSmoke(){
  if(!qaService||!protectedMode||!catalog.configured||!actualAI)return;
  try{
   const c=await adviseReplacement({body:{category:"shirt",message:"Je souhaite échanger ma chemise pour une chemise à manches longues, taille L, plutôt sobre. Proposez-moi une option disponible.",language:"FR",topic:"returns",history:[]},catalog,ai:actualAI,model});
-  console.log("[QA-ADVISOR] "+JSON.stringify({status:c.status,engine:c.engine,stock:c.stock,count:c.products?.length||0}));
- }catch(e){console.warn("[QA-ADVISOR] FAIL "+JSON.stringify(safeErrorCode(e)));}
+  console.log("[QA-ADVISOR] "+JSON.stringify({model,status:c.status,engine:c.engine,stock:c.stock,count:c.products?.length||0}));
+ }catch(e){console.warn("[QA-ADVISOR] FAIL "+JSON.stringify({model,...safeErrorCode(e)}));}
 }
 server.listen(port,"::",()=>{console.log("Vincent isolated test listening",port);void qaAdvisorSmoke();});

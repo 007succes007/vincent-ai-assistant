@@ -3,8 +3,8 @@ import {supportInput} from "./customer-support.js";
 const SHOP="vincentdamerique.myshopify.com";
 const WEB="gid://shopify/Location/17756717120", WAREHOUSE="gid://shopify/Location/69590941760";
 const TYPES={shirt:["CLASSIC LS SHIRT / CHEM. ML HABILLEE","CASUAL LS SHIRT / CHEM ML DE VILLE"],pants:["SLACKS / PANTALON STRETCH","DRESS PANT / PANTALONS","SUIT PANT / PANTALON ENSEMBLE"],sweater:["CREW LS SWEATER / CHANDAIL ROND ML","MOCK ZIP SWEATER / CHANDAIL MOCK ZIP","V-NECK SWEATER / CHANDAIL COL V"]};
-const PRODUCT_FIELDS="id title productType status onlineStoreUrl featuredMedia{preview{image{url}}}";
-const VARIANT_FIELDS=`id title price availableForSale sellableOnlineQuantity image{url} inventoryItem{tracked web:inventoryLevel(locationId:$web){quantities(names:["available"]){name quantity}} warehouse:inventoryLevel(locationId:$warehouse){quantities(names:["available"]){name quantity}}}`;
+const PRODUCT_FIELDS="id title handle productType status onlineStoreUrl featuredMedia{preview{image{url}}}";
+const VARIANT_FIELDS=`id title sku price availableForSale sellableOnlineQuantity media(first:1){nodes{preview{image{url}}}} inventoryItem{tracked web:inventoryLevel(locationId:$web){quantities(names:["available"]){name quantity}} warehouse:inventoryLevel(locationId:$warehouse){quantities(names:["available"]){name quantity}}}`;
 const GRAPH={
  preflight:`query QAReadOnlyScope{shop{myshopifyDomain currencyCode}currentAppInstallation{accessScopes{handle}}}`,
  search:`query QAReplacementCatalog($query:String!){products(first:12,query:$query,sortKey:UPDATED_AT,reverse:true){nodes{${PRODUCT_FIELDS}}}}`,
@@ -15,13 +15,33 @@ export function safeImage(url){try{const u=new URL(url);return u.protocol==="htt
 const gid=(s,type)=>typeof s==="string"&&new RegExp("^gid://shopify/"+type+"/\\d+$").test(s);
 const normalize=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase().trim();
 function short(s,n=150){return typeof s==="string"?s.slice(0,n):"";}
+function productPage(p){
+ try{
+  const u=new URL(p.onlineStoreUrl);
+  if(u.protocol!=="https:"||!["vincentdamerique.com","www.vincentdamerique.com"].includes(u.hostname)||u.username||u.password||u.port||!/^[-a-z0-9]+$/.test(p.handle)||!new RegExp("^/(?:[a-z]{2}(?:-[a-z]{2})?/)?products/"+p.handle+"/?$","i").test(u.pathname))return null;
+  return "https://vincentdamerique.com/products/"+p.handle;
+ }catch{return null;}
+}
+const colorPart=v=>normalize(String(v||"").split(/\s+\/\s+/).slice(0,-1).join(" / "));
+const COLOR_ALIASES={BLACK:["NOIR","BLACK","JET BLACK"],WHITE:["BLANC","WHITE","OPTIC WHITE"],NAVY:["MARINE","NAVY","DK NAVY","DARK NAVY"],BLUE:["BLEU","BLUE","LT BLUE","LIGHT BLUE","DK BLUE","DARK BLUE"],GREY:["GRIS","GREY","GRAY","LT GREY","DK GREY","CHARCOAL","GRAPHITE"],BEIGE:["BEIGE","BONE","SAND","STONE"],BURGUNDY:["BORDEAUX","BURGUNDY","WINE","VIN"],BROWN:["BRUN","BROWN","WALNUT","CHOCOLATE"],GREEN:["VERT","GREEN","OLIVE","KHAKI"]};
+export function desiredColor(message){
+ const m=String(message||"").match(/(?:couleur souhaitée|preferred colour)\s*:\s*([^.!?\n]+)/i);
+ if(!m)return null;
+ return normalize(m[1]);
+}
+function colorMatches(variant,color){
+ if(!color)return true;
+ const names=Object.values(COLOR_ALIASES).find(list=>list.includes(color))||[color];
+ return names.includes(colorPart(variant));
+}
 function inventory(v,key){const n=v?.inventoryItem?.[key]?.quantities?.find(q=>q.name==="available")?.quantity;return Number.isSafeInteger(n)&&n>0?n:0;}
 export function toCandidate(p,v,category){
- const image=safeImage(v?.image?.url)||safeImage(p?.featuredMedia?.preview?.image?.url);
- if(!p||!v||!TYPES[category]?.includes(p.productType)||p.status!=="ACTIVE"||!p.onlineStoreUrl||!gid(p.id,"Product")||!gid(v.id,"ProductVariant")||!image||v.availableForSale!==true||v.inventoryItem?.tracked!==true||!Number.isSafeInteger(v.sellableOnlineQuantity)||v.sellableOnlineQuantity<1||Math.max(inventory(v,"web"),inventory(v,"warehouse"))<1)return null;
+ const image=safeImage(v?.media?.nodes?.[0]?.preview?.image?.url)||safeImage(p?.featuredMedia?.preview?.image?.url);
+ const page=productPage(p);
+ if(!p||!v||!TYPES[category]?.includes(p.productType)||p.status!=="ACTIVE"||!page||typeof v.sku!=="string"||!v.sku.trim()||!gid(p.id,"Product")||!gid(v.id,"ProductVariant")||!image||v.availableForSale!==true||v.inventoryItem?.tracked!==true||!Number.isSafeInteger(v.sellableOnlineQuantity)||v.sellableOnlineQuantity<1||Math.max(inventory(v,"web"),inventory(v,"warehouse"))<1)return null;
  const price=Number(v.price);
  if(!Number.isFinite(price)||price<0)return null;
- return {productId:p.id,variantId:v.id,title:short(p.title),variant:short(v.title,80),image,price,currency:"CAD",type:category,stock:"verified",available:true};
+ return {productId:p.id,variantId:v.id,title:short(p.title),variant:short(v.title,80),sku:short(v.sku,80),handle:p.handle,url:page+"?variant="+v.id.split("/").at(-1),image,price,currency:"CAD",type:category,stock:"verified",available:true};
 }
 const SIZE_ALIASES={XS:["XS","TP","XS/TP","TP/XS"],S:["S","P","S/P","P/S"],M:["M","M/M"],L:["L","G","L/G","G/L"],XL:["XL","TG","XL/TG","TG/XL"],XXL:["XXL","2XL","TTG","XXL/TTG","2XL/TTG"]};
 export function desiredSize(message){
@@ -63,7 +83,7 @@ export function createReadOnlyCatalog({env=process.env,fetchImpl=fetch}={}){
  }
  async function search(category,message){
   if(!TYPES[category])return [];
-  const access=await preflight(),size=desiredSize(message);
+  const access=await preflight(),size=desiredSize(message),color=desiredColor(message);
   const queryText="status:active AND ("+TYPES[category].map(t=>'product_type:"'+t+'"').join(" OR ")+")";
   const data=await query("search",{query:queryText},access);
   const products=(data.products?.nodes||[]).filter(p=>TYPES[category].includes(p.productType)&&p.status==="ACTIVE"&&p.onlineStoreUrl&&gid(p.id,"Product")).slice(0,10);
@@ -71,7 +91,7 @@ export function createReadOnlyCatalog({env=process.env,fetchImpl=fetch}={}){
   for(let i=0;i<products.length;i+=3){
    const batch=await Promise.all(products.slice(i,i+3).map(async p=>{
     const d=await query("variants",{id:p.id,web:WEB,warehouse:WAREHOUSE},access);
-    return (d.product?.variants?.nodes||[]).map(v=>toCandidate(d.product,v,category)).filter(v=>v&&sizeMatches(v.variant,size));
+    return (d.product?.variants?.nodes||[]).map(v=>toCandidate(d.product,v,category)).filter(v=>v&&sizeMatches(v.variant,size)&&colorMatches(v.variant,color));
    }));
    result.push(...batch.flat());
    if(result.length>=40)break;
@@ -81,10 +101,34 @@ export function createReadOnlyCatalog({env=process.env,fetchImpl=fetch}={}){
   for(const c of result){const list=grouped.get(c.productId)||[];if(list.length<4)list.push(c);grouped.set(c.productId,list);}
   return [...grouped.values()].flat().slice(0,40);
  }
+ // A published Admin record alone is insufficient. Reconcile it with the actual public VDA product JSON.
+ // No token, customer data, or write request is sent to the storefront.
+ async function confirmStorefront(candidate){
+  if(!candidate)return null;
+  try{
+   const r=await fetchImpl("https://vincentdamerique.com/products/"+candidate.handle+".js",{method:"GET",headers:{Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(5000)});
+   if(!r.ok)return null;
+   const p=await r.json();
+   if(String(p.id)!==candidate.productId.split("/").at(-1)||p.handle!==candidate.handle||!Array.isArray(p.variants))return null;
+   const v=p.variants.find(v=>String(v.id)===candidate.variantId.split("/").at(-1));
+   if(!v||v.available!==true||String(v.sku)!==candidate.sku)return null;
+   // A product-only image is safe only when every variant has the same colour.
+   const imageValue=x=>safeImage(typeof x==="string"?(x.startsWith("//")?"https:"+x:x):"");
+   const imageKey=x=>{try{return decodeURIComponent(new URL(x).pathname.split("/").at(-1));}catch{return "";}};
+   const listed=(Array.isArray(p.images)?p.images:[]).map(imageValue).filter(Boolean);
+   const own=imageValue(v.featured_image?.src);
+   const allColors=new Set(p.variants.map(v=>colorPart(v.public_title||v.title)));
+   const verifiedImage=own&&listed.some(u=>imageKey(u)===imageKey(own))?own:
+     allColors.size===1?listed.find(u=>imageKey(u)===imageKey(candidate.image)):null;
+   if(!verifiedImage)return null;
+   return {...candidate,image:verifiedImage,storefrontVerified:true};
+  }catch{return null;}
+ }
  async function verify(category,id){
   if(!TYPES[category]||!gid(id,"ProductVariant"))return null;
   const access=await preflight(),d=await query("verify",{id,web:WEB,warehouse:WAREHOUSE},access);
-  return toCandidate(d.productVariant?.product,d.productVariant,category);
+  const c=toCandidate(d.productVariant?.product,d.productVariant,category);
+  return c?.variantId===id?confirmStorefront(c):null;
  }
  return {configured,preflight,search,verify};
 }
@@ -103,7 +147,8 @@ export async function adviseReplacement({body,catalog,ai,model}){
  const prior=input.contents.slice(0,-1).filter(x=>x.role==="user").map(x=>x.parts[0].text).join(" ");
  const message=desiredSize(body.message)?body.message:(desiredSize(prior)?body.message+" "+prior:body.message);
  const choices=await catalog.search(category,message);
- if(!choices.length)return {status:"ok",reply:en?"No match among the items checked. Try another size or colour?":"Aucun résultat parmi les articles vérifiés. Une autre taille ou couleur ?",products:[],stock:catalog.configured?"verified":"fixture",engine:ai?"gemini":"demo"};
+ const none=()=>({status:"ok",reply:en?"No match among the items checked. Try another size or colour?":"Aucun résultat parmi les articles vérifiés. Une autre taille ou couleur ?",products:[],stock:catalog.configured?"verified":"fixture",engine:ai?"gemini":"demo"});
+ if(!choices.length)return none();
  let picks=[],reply;
  if(ai){
   // Never expose order, session, customer or internal location details to Gemini.
@@ -114,5 +159,15 @@ export async function adviseReplacement({body,catalog,ai,model}){
  }else{
   reply=catalog.configured?(en?"TEST — Verified inventory; Gemini is not configured.":"TEST — Inventaire vérifié; Gemini n’est pas configuré."):(en?"Here are some sample replacements.":"Voici quelques exemples de remplacement.");picks=choices.slice(0,3).map((_,i)=>i);
  }
- return {status:"ok",reply,products:picks.map(i=>choices[i]),stock:catalog.configured?"verified":"fixture",engine:ai?"gemini":"demo"};
+ let products=picks.map(i=>choices[i]);
+ if(catalog.configured){
+  // Re-check every selected variant, including the live storefront, before rendering any recommendation.
+  products=(await Promise.all(products.map(async original=>{
+   const checked=await catalog.verify(category,original.variantId);
+   return checked?.storefrontVerified===true&&checked.productId===original.productId&&checked.variantId===original.variantId&&checked.sku===original.sku&&sizeMatches(checked.variant,desiredSize(message))&&colorMatches(checked.variant,desiredColor(message))?checked:null;
+  }))).filter(Boolean);
+  if(!products.length)return none();
+  reply=en?(products.length===1?"Here is an available replacement matching your selection.":"Here are available replacements matching your selection."):(products.length===1?"Voici un remplacement disponible qui correspond à votre sélection.":"Voici les remplacements disponibles qui correspondent à votre sélection.");
+ }
+ return {status:"ok",reply,products,stock:catalog.configured?"verified":"fixture",engine:ai?"gemini":"demo"};
 }

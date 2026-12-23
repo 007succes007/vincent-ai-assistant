@@ -67,12 +67,13 @@ function authorized(req){
 function send(res,status,data){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(data));}
 const server=http.createServer(async(req,res)=>{
   if(req.method==="GET"&&(req.url==="/health"||req.url==="/"))return send(res,200,{status:"ok",mode:"isolated-test",model:hasGemini?"gemini":"simulated",shopify:catalog.configured?"read-only":false,transactions:false,protected:protectedMode});
-  if(req.method!=="POST"||!["/test/support","/test/replacements","/test/replacement-verify"].includes(req.url))return send(res,404,{status:"not_found"});
+  if(req.method!=="POST"||!["/test/support","/test/replacements","/test/replacement-verify","/test/replacement-options"].includes(req.url))return send(res,404,{status:"not_found"});
   if(!authorized(req))return send(res,401,{status:"unauthorized"});
   try{
     let raw="";for await(const chunk of req){raw+=chunk;if(raw.length>12000)return send(res,413,{status:"invalid_input"});}
     const body=JSON.parse(raw);let status=200;
     if(req.url==="/test/replacements")try{return send(res,200,await adviseReplacement({body,catalog,ai:actualAI,model}));}catch(error){console.warn("[TEST] Recommendation unavailable",JSON.stringify(safeErrorCode(error)));return send(res,503,{status:"unavailable"});}
+    if(req.url==="/test/replacement-options")try{if(!catalog.configured)return send(res,503,{status:"unavailable"});return send(res,200,await catalog.options(body.category,body.originVariantId,body.mode,body.style));}catch(error){console.warn("[QA-OPTIONS] unavailable",JSON.stringify(safeErrorCode(error)));return send(res,error.message==="invalid_input"?400:503,{status:"unavailable"});}
     if(req.url==="/test/replacement-verify")try{const product=await catalog.verify(body.category,body.variantId);return product?send(res,200,{status:"ok",product}):send(res,404,{status:"not_available"});}catch{return send(res,503,{status:"unavailable"});}
     return await handler({body},{set:(k,v)=>res.setHeader(k,v),status(n){status=n;return this;},json(data){return send(res,status,data);}});
   }catch{return send(res,400,{status:"invalid_input"});}

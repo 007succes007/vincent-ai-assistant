@@ -86,4 +86,25 @@ test("verified chips restrict size to exact product colour and colour to exact f
  assert.deepEqual(color.products.map(p=>[p.color,p.size,p.modelCode]),[["WHITE","16","b11111"]]);
  const model=await catalog.options("shirt","gid://shopify/ProductVariant/1","model","basic");
  assert.ok(model.products.some(p=>p.size==="15.5"));assert.ok(model.products.every(p=>p.storefrontVerified));
+ const suggested=await catalog.options("shirt","gid://shopify/ProductVariant/1","model","suggested");
+ assert.deepEqual(suggested.products.map(p=>[p.variantId,p.size,p.modelCode]),[["gid://shopify/ProductVariant/6","16","b11110"]]);
+ assert.equal(suggested.targetSize,"16");
+ const alternate=await catalog.options("shirt","gid://shopify/ProductVariant/1","model","suggested","15.5");
+ assert.deepEqual(alternate.products.map(p=>p.size),["15.5"]);
+});
+
+test("Vincent suggests distinct verified alternative models in the current size, with no private order context",async()=>{
+ const originId="gid://shopify/ProductVariant/2";
+ const mk=(n,code,size="L",extra={})=>({...toCandidate({...p,id:"gid://shopify/Product/"+n},{...v,id:"gid://shopify/ProductVariant/"+n,title:"NOIR / "+size,sku:"SKU"+n},"shirt"),modelCode:code,size,color:"BLACK",storefrontVerified:true,...extra});
+ const candidates=[mk(2,"old"),mk(3,"old"),mk(4,"new"),mk(5,"new"),mk(6,"newer"),mk(7,"wrong","M"),mk(8,"unverified","L",{storefrontVerified:false}),mk(9,"soldout")];
+ let modelInput,optionsArgs;
+ const catalog={configured:true,options:async(...args)=>{optionsArgs=args;return {status:"ok",stock:"verified",targetSize:"L",current:{modelCode:"old"},original:{title:"Chemise d’origine",variant:"NOIR / L",price:88},products:candidates};},verify:async(_category,id)=>id.endsWith("/9")?null:candidates.find(c=>c.variantId===id),search:async()=>{throw Error("must use contextual options");}};
+ const ai={models:{generateContent:async req=>{modelInput=req;return {text:JSON.stringify({reply:"Modèle imaginaire",picks:[0,1,2,999,0]})};}}};
+ const result=await adviseReplacement({body:{category:"shirt",language:"FR",message:"Proposez-moi un autre modèle dans ma taille.",mode:"model",originVariantId:originId,sessionToken:"SECRET",order:"PRIVATE"},catalog,ai,model:"test"});
+ assert.deepEqual(optionsArgs,["shirt",originId,"model","suggested",null]);
+ assert.equal(result.mode,"model");assert.equal(result.engine,"gemini");
+ assert.deepEqual(result.products.map(c=>c.variantId),["gid://shopify/ProductVariant/4","gid://shopify/ProductVariant/6"]);
+ assert.doesNotMatch(JSON.stringify(modelInput),/SECRET|PRIVATE|gid:\/\/shopify/);
+ assert.doesNotMatch(result.reply,/imaginaire/);
+ assert.match(result.reply,/autres modèles/);
 });

@@ -3,11 +3,11 @@ import {supportInput} from "./customer-support.js";
 const SHOP="vincentdamerique.myshopify.com";
 const WEB="gid://shopify/Location/17756717120", WAREHOUSE="gid://shopify/Location/69590941760";
 const TYPES={shirt:["CLASSIC LS SHIRT / CHEM. ML HABILLEE","CASUAL LS SHIRT / CHEM ML DE VILLE"],pants:["SLACKS / PANTALON STRETCH","DRESS PANT / PANTALONS","SUIT PANT / PANTALON ENSEMBLE"],sweater:["CREW LS SWEATER / CHANDAIL ROND ML","MOCK ZIP SWEATER / CHANDAIL MOCK ZIP","V-NECK SWEATER / CHANDAIL COL V"]};
-const PRODUCT_FIELDS="id title handle productType status onlineStoreUrl featuredMedia{preview{image{url}}}";
-const VARIANT_FIELDS=`id title sku price availableForSale sellableOnlineQuantity media(first:1){nodes{preview{image{url}}}} inventoryItem{tracked web:inventoryLevel(locationId:$web){quantities(names:["available"]){name quantity}} warehouse:inventoryLevel(locationId:$warehouse){quantities(names:["available"]){name quantity}}}`;
+const PRODUCT_FIELDS="id title handle productType tags status onlineStoreUrl featuredMedia{preview{image{url}}}";
+const VARIANT_FIELDS=`id title sku price selectedOptions{name value} availableForSale sellableOnlineQuantity media(first:1){nodes{preview{image{url}}}} inventoryItem{tracked web:inventoryLevel(locationId:$web){quantities(names:["available"]){name quantity}} warehouse:inventoryLevel(locationId:$warehouse){quantities(names:["available"]){name quantity}}}`;
 const GRAPH={
  preflight:`query QAReadOnlyScope{shop{myshopifyDomain currencyCode}currentAppInstallation{accessScopes{handle}}}`,
- search:`query QAReplacementCatalog($query:String!){products(first:12,query:$query,sortKey:UPDATED_AT,reverse:true){nodes{${PRODUCT_FIELDS}}}}`,
+ search:`query QAReplacementCatalog($query:String!){products(first:50,query:$query,sortKey:UPDATED_AT,reverse:true){nodes{${PRODUCT_FIELDS}}}}`,
  variants:`query QAReplacementVariants($id:ID!,$web:ID!,$warehouse:ID!){product(id:$id){${PRODUCT_FIELDS} variants(first:60){nodes{${VARIANT_FIELDS}}}}}`,
  verify:`query QAReplacementVerify($id:ID!,$web:ID!,$warehouse:ID!){productVariant(id:$id){${VARIANT_FIELDS} product{${PRODUCT_FIELDS}}}}`
 };
@@ -49,6 +49,13 @@ export function desiredSize(message){
  if(!m)return null;
  const raw=m[1].replace(",",".");
  return Object.keys(SIZE_ALIASES).find(k=>SIZE_ALIASES[k].includes(raw))||raw;
+}
+function modelCode(p){return String(p?.handle||"").match(/(?:^|-)([a-z]?\d{5,6}[a-z]?)(?=-|$)/i)?.[1]?.toLowerCase()||null;}
+function variantOptions(v){
+ const field=(pattern)=>v.selectedOptions?.find(o=>pattern.test(normalize(o.name)))?.value;
+ const parts=String(v.title||"").split(/\s+\/\s+/);
+ const raw=normalize(field(/^(SIZE|TAILLE|GRANDEUR|COLLAR|COL)$/)||parts.at(-1)).replace(/\s+/g,"").replace(",",".");
+ return {size:Object.keys(SIZE_ALIASES).find(k=>SIZE_ALIASES[k].includes(raw))||raw,color:normalize(field(/^(COLOR|COLOUR|COULEUR)$/)||parts.slice(0,-1).join(" / "))};
 }
 export function sizeMatches(variant,size){
  if(!size)return true;
@@ -103,12 +110,11 @@ export function createReadOnlyCatalog({env=process.env,fetchImpl=fetch}={}){
  }
  // A published Admin record alone is insufficient. Reconcile it with the actual public VDA product JSON.
  // No token, customer data, or write request is sent to the storefront.
- async function confirmStorefront(candidate){
+ async function confirmStorefront(candidate,publicProduct=null){
   if(!candidate)return null;
   try{
-   const r=await fetchImpl("https://vincentdamerique.com/products/"+candidate.handle+".js",{method:"GET",headers:{Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(5000)});
-   if(!r.ok)return null;
-   const p=await r.json();
+   const p=publicProduct||await readStorefront(candidate.handle);
+   if(!p)return null;
    if(String(p.id)!==candidate.productId.split("/").at(-1)||p.handle!==candidate.handle||!Array.isArray(p.variants))return null;
    const v=p.variants.find(v=>String(v.id)===candidate.variantId.split("/").at(-1));
    if(!v||v.available!==true||String(v.sku)!==candidate.sku)return null;
@@ -124,13 +130,64 @@ export function createReadOnlyCatalog({env=process.env,fetchImpl=fetch}={}){
    return {...candidate,image:verifiedImage,storefrontVerified:true};
   }catch{return null;}
  }
+ async function readStorefront(handle){
+  try{const r=await fetchImpl("https://vincentdamerique.com/products/"+handle+".js",{method:"GET",headers:{Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(5000)});return r.ok?await r.json():null;}catch{return null;}
+ }
+ // Closed choices are based on the exact purchased/selected variant, never an AI guess.
+ async function options(category,id,mode,style){
+  if(!TYPES[category]||!gid(id,"ProductVariant")||!["size","color","model"].includes(mode))throw Error("invalid_input");
+  if(mode==="model"&&!["basic","classic","casual","other"].includes(style))throw Error("invalid_input");
+  const access=await preflight(),d=await query("verify",{id,web:WEB,warehouse:WAREHOUSE},access);
+  const origin=d.productVariant,p=origin?.product;
+  if(!p||origin.id!==id||!TYPES[category].includes(p.productType))throw Error("invalid_input");
+  const current=variantOptions(origin),code=modelCode(p);
+  let products=[p],limit=50;
+  if(mode==="color"&&code){
+   const r=await query("search",{query:'status:active AND handle:*'+code+'*'},access);
+   products=[p,...(r.products?.nodes||[]).filter(x=>x.id!==p.id&&modelCode(x)===code&&x.productType===p.productType)];
+  }
+  if(mode==="model"){
+   const types=category==="shirt"&&style==="classic"?[TYPES.shirt[0]]:category==="shirt"&&style==="casual"?[TYPES.shirt[1]]:TYPES[category];
+   // The confirmed VDA BASIC families use numeric collar sizes. No alpha-size or colour filter carries over.
+   const basic=category==="shirt"&&style==="basic";
+   const q='status:active AND ('+types.map(t=>'product_type:"'+t+'"').join(" OR ")+')'+(basic?' AND tag:BASIC AND (handle:*b11111* OR handle:*b11110*)':'');
+   const r=await query("search",{query:q},access);
+   products=(r.products?.nodes||[]).filter(x=>types.includes(x.productType)&&(!basic||(["b11111","b11110"].includes(modelCode(x))&&x.tags?.includes("BASIC"))));
+   limit=basic?24:18;
+  }
+  const result=[];
+  products=products.filter(x=>x.status==="ACTIVE"&&productPage(x)).slice(0,limit);
+  for(let i=0;i<products.length;i+=4){
+   const batch=await Promise.all(products.slice(i,i+4).map(async x=>{
+    const r=await query("variants",{id:x.id,web:WEB,warehouse:WAREHOUSE},access);
+    const product=r.product;
+    if(!product||product.id!==x.id)return [];
+    const candidates=(product.variants?.nodes||[]).flatMap(v=>{
+     const o=variantOptions(v);
+     if(v.id===id||!o.size||!o.color)return [];
+     if(mode==="size"&&(product.id!==p.id||o.color!==current.color||o.size===current.size))return [];
+     if(mode==="color"&&(o.size!==current.size||o.color===current.color||(product.id!==p.id&&(!code||modelCode(product)!==code||product.productType!==p.productType))))return [];
+     if(mode==="model"&&style==="basic"&&/MIX|PRINT|PATTERN|STRIPE|CHECK/.test(o.color))return [];
+     if(mode==="model"&&product.id===p.id)return [];
+     const c=toCandidate(product,v,category);
+     return c?[{...c,...o,modelCode:modelCode(product)}]:[];
+    });
+    if(!candidates.length)return [];
+    const publicProduct=await readStorefront(product.handle);
+    if(!publicProduct)return [];
+    return (await Promise.all(candidates.map(c=>confirmStorefront(c,publicProduct)))).filter(Boolean);
+   }));
+   result.push(...batch.flat());
+  }
+  return {status:"ok",stock:"verified",mode,current:{...current,modelCode:code},products:result,limited:mode==="model"};
+ }
  async function verify(category,id){
   if(!TYPES[category]||!gid(id,"ProductVariant"))return null;
   const access=await preflight(),d=await query("verify",{id,web:WEB,warehouse:WAREHOUSE},access);
   const c=toCandidate(d.productVariant?.product,d.productVariant,category);
   return c?.variantId===id?confirmStorefront(c):null;
  }
- return {configured,preflight,search,verify};
+ return {configured,preflight,search,verify,options};
 }
 const fixtures=[
  {productId:"demo-shirt-plum",variantId:"demo-shirt-plum-l",title:"Chemise prune — exemple",variant:"PRUNE / L",image:"https://liquidation440.com/cdn/shop/files/MY121-1_PLUM_FRONT_217ccb84-d9d5-4840-bc31-a735978f7239.jpg?v=1748387569&width=533",price:98,currency:"CAD",type:"shirt",stock:"fixture",available:true},

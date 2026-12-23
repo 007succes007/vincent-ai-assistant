@@ -61,3 +61,29 @@ test("rejects invented model prose and invalid IDs, wrong size and colour",async
   const r=await adviseReplacement({body:{...body,message},catalog:cat,ai,model:"test"});assert.equal(r.products.length,0);
  }
 });
+test("verified chips restrict size to exact product colour and colour to exact family and size",async()=>{
+ const origin={...p,handle:"mens-shirt-b11111-black",onlineStoreUrl:"https://vincentdamerique.com/products/mens-shirt-b11111-black",tags:["BASIC"]};
+ const white={...origin,id:"gid://shopify/Product/4",handle:"mens-shirt-b11111-white",onlineStoreUrl:"https://vincentdamerique.com/products/mens-shirt-b11111-white"};
+ const unrelated={...white,id:"gid://shopify/Product/5",handle:"mens-shirt-b11110-white",onlineStoreUrl:"https://vincentdamerique.com/products/mens-shirt-b11110-white"};
+ const mk=(id,color,size,n=2)=>({...v,id:"gid://shopify/ProductVariant/"+id,title:color+" / "+size,sku:"SKU"+id,selectedOptions:[{name:"COLOR",value:color},{name:"SIZE",value:size}],sellableOnlineQuantity:n});
+ const records=[{...origin,variants:{nodes:[mk(1,"BLACK","16"),mk(2,"BLACK","16.5"),mk(3,"BLACK","17",0)]}},{...white,variants:{nodes:[mk(4,"WHITE","16"),mk(5,"WHITE","17")]}},{...unrelated,variants:{nodes:[mk(6,"WHITE","16"),mk(7,"WHITE","15.5")]}}];
+ const catalog=createReadOnlyCatalog({env:{VINCENT_TEST_SHOPIFY_TOKEN:"qa"},fetchImpl:async(url,opts)=>{
+  let data;
+  if(opts.method==="GET"){
+   const x=records.find(p=>url.endsWith(p.handle+".js"));
+   return {ok:true,json:async()=>({id:x.id.split("/").at(-1),handle:x.handle,images:["https://cdn.shopify.com/example.jpg"],variants:x.variants.nodes.map(v=>({id:v.id.split("/").at(-1),title:v.title,sku:v.sku,available:v.sellableOnlineQuantity>0}))})};
+  }
+  const {query,variables}=JSON.parse(opts.body);
+  if(query.includes("QAReadOnlyScope"))data={shop:{myshopifyDomain:"vincentdamerique.myshopify.com",currencyCode:"CAD"},currentAppInstallation:{accessScopes:["read_products","read_inventory","read_locations"].map(handle=>({handle}))}};
+  else if(query.includes("QAReplacementVerify")){const x=records.find(p=>p.variants.nodes.some(v=>v.id===variables.id));data={productVariant:{...x.variants.nodes.find(v=>v.id===variables.id),product:x}};}
+  else if(query.includes("QAReplacementCatalog"))data={products:{nodes:records}};
+  else data={product:records.find(p=>p.id===variables.id)};
+  return {ok:true,json:async()=>({data})};
+ }});
+ const size=await catalog.options("shirt","gid://shopify/ProductVariant/1","size");
+ assert.deepEqual(size.products.map(p=>p.size),["16.5"]);assert.equal(size.products[0].color,"BLACK");
+ const color=await catalog.options("shirt","gid://shopify/ProductVariant/1","color");
+ assert.deepEqual(color.products.map(p=>[p.color,p.size,p.modelCode]),[["WHITE","16","b11111"]]);
+ const model=await catalog.options("shirt","gid://shopify/ProductVariant/1","model","basic");
+ assert.ok(model.products.some(p=>p.size==="15.5"));assert.ok(model.products.every(p=>p.storefrontVerified));
+});

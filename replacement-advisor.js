@@ -168,7 +168,7 @@ export function createReadOnlyCatalog({env=process.env,fetchImpl=fetch}={}){
      if(mode==="size"&&(product.id!==p.id||o.color!==current.color||o.size===current.size))return [];
      if(mode==="color"&&(o.size!==current.size||o.color===current.color||(product.id!==p.id&&(!code||modelCode(product)!==code||product.productType!==p.productType))))return [];
      if(mode==="model"&&style==="basic"&&/MIX|PRINT|PATTERN|STRIPE|CHECK/.test(o.color))return [];
-     if(mode==="model"&&product.id===p.id)return [];
+     if(mode==="model"&&(product.id===p.id||(code&&modelCode(product)===code)))return [];
      const c=toCandidate(product,v,category);
      return c?[{...c,...o,modelCode:modelCode(product)}]:[];
     });

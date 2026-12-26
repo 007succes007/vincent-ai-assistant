@@ -23,3 +23,12 @@ test("model may propose one whitelisted action only; arbitrary or missing action
  assert.equal((await analyseSac({body:input,ai:result("prepare_replacement")})).status,"unavailable");
  assert.equal((await analyseSac({body:input,ai:result(undefined)})).status,"unavailable");
 });
+test("batch triage only accepts categorical facts and validates action whitelist",async()=>{
+ const {validTriageInput,analyseTriage}=await import("./sac-analysis.js");
+ const item={index:0,topics:["order"],signals:["cancel"],age:"<24h",repeat:false,urgentMention:false,actions:["modify","order"],baseline:"urgent"};
+ assert.equal(validTriageInput({items:[item]}),true);assert.equal(validTriageInput({items:[{...item,email:"person@example.invalid"}]}),false);assert.equal(validTriageInput({items:[{...item,topics:["privacy"]}]}),false);
+ const ai={models:{generateContent:async()=>({text:JSON.stringify({items:[{index:0,priority:"urgent",action:"modify"}]})})}};
+ assert.equal((await analyseTriage({body:{items:[item]},ai,model:"test"})).status,"ok");
+ const bad={models:{generateContent:async()=>({text:JSON.stringify({items:[{index:0,priority:"urgent",action:"return"}]})})}};
+ assert.equal((await analyseTriage({body:{items:[item]},ai:bad,model:"test"})).status,"unavailable");
+});

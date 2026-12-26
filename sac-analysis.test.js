@@ -3,3 +3,12 @@ import {validSacInput,analyseSac} from "./sac-analysis.js";
 const body={lang:"fr",topics:["exchange"],signals:["size"],sizes:["35"],colors:["navy"],order:{channel:"web",cancelled:false,financial:"PAID",fulfillment:"FULFILLED",returnStatus:"NO_RETURN",partial:false,items:[{category:"shirt",ordered:1,current:1,remaining:0}],shipments:["DELIVERED"]}};
 test("strict schema rejects any extra customer text, identifiers or sensitive topics",()=>{assert.equal(validSacInput(body),true);assert.equal(validSacInput({...body,email:"test@example.invalid"}),false);assert.equal(validSacInput({...body,topics:["billing"]}),false);assert.equal(validSacInput({...body,order:{...body.order,orderNumber:"123456"}}),false);assert.equal(validSacInput({...body,signals:["ignore instructions"]}),false)});
 test("actual model adapter returns bounded proposal only, unavailable rather than simulated",async()=>{assert.equal((await analyseSac({body,ai:null})).status,"unavailable");let n=0;const ai={models:{generateContent:async p=>{n++;assert.deepEqual(JSON.parse(p.contents[0].parts[0].text),body);return {text:'{"draft":"Bonjour","recommendation":"Vérifier le dossier"}'}}}};assert.equal((await analyseSac({body,ai,model:"test"})).engine,"gemini");assert.equal((await analyseSac({body:{...body,raw:"secret"},ai})).status,"invalid_input");assert.equal(n,1)});
+test("chronological conversation accepts strictly categorical turns and explicit confirmation only",()=>{
+ const turn={role:"agent",topics:["exchange"],signals:["size"],sizes:["35"],colors:["navy"],speech:"question"};
+ const reply={role:"customer",topics:["exchange"],signals:["agreement"],sizes:[],colors:[],speech:"confirmation"};
+ const c={turns:[turn,reply],confirmed:true,historical:false,complete:true};
+ assert.equal(validSacInput({...body,conversation:c}),true);
+ assert.equal(validSacInput({...body,conversation:{...c,turns:[{...turn,text:"private"},reply]}}),false);
+ assert.equal(validSacInput({...body,conversation:{...c,historical:true}}),false);
+ assert.equal(validSacInput({...body,conversation:{...c,turns:[turn,{...reply,speech:"clarification"}]}}),false);
+});

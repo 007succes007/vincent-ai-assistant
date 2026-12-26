@@ -12,3 +12,6 @@ test("chronological conversation accepts strictly categorical turns and explicit
  assert.equal(validSacInput({...body,conversation:{...c,historical:true}}),false);
  assert.equal(validSacInput({...body,conversation:{...c,turns:[turn,{...reply,speech:"clarification"}]}}),false);
 });
+test("general store hours and weekday are allowed structured facts without branch or customer identifiers",()=>{
+ assert.equal(validSacInput({lang:"fr",topics:["store"],signals:["store_hours","sunday"],sizes:[],colors:[],order:null}),true);
+});

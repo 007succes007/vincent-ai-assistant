@@ -30,3 +30,20 @@ export async function analyseSac({body,ai,model}){
   return {status:"ok",engine:"gemini",draft:r.draft.trim(),recommendation:r.recommendation.trim(),...(body.allowedActions?{action:r.action}:{})};
  }catch{return {status:"unavailable"}}
 }
+
+// Advisory batch triage: anonymous categorical facts, no access to mail or transactions.
+const TRIAGE_ACTIONS=["human","modify","tracking","return","quality","stock","store","promotion","order","general"];
+const PRIORITY=["urgent","high","normal"];
+export function validTriageInput(b){
+ return exact(b,["items"])&&Array.isArray(b.items)&&b.items.length>=1&&b.items.length<=20&&b.items.every((x,i)=>exact(x,["index","topics","signals","age","repeat","urgentMention","actions","baseline"])&&x.index===i&&list(x.topics,TOPICS,14)&&x.topics.length>0&&!x.topics.some(t=>["privacy","complaint","billing"].includes(t))&&list(x.signals,SIGNALS,18)&&["<24h","24-48h","48-72h","72h+"].includes(x.age)&&typeof x.repeat==="boolean"&&typeof x.urgentMention==="boolean"&&list(x.actions,TRIAGE_ACTIONS,10)&&x.actions.length>0&&!x.actions.includes("human")&&PRIORITY.includes(x.baseline));
+}
+export async function analyseTriage({body,ai,model}){
+ if(!validTriageInput(body))return {status:"invalid_input"};
+ if(!ai)return {status:"unavailable"};
+ try{
+  const result=await ai.models.generateContent({model,contents:[{role:"user",parts:[{text:JSON.stringify(body)}]}],config:{systemInstruction:"Tu es Vincent AI, assistant SAC. Classe uniquement les motifs anonymes et indices fournis. Ne déduis pas une commande vérifiée, disponibilité, paiement ou résolution. Aucune action réelle. Choisis une action exactement parmi actions pour chaque index. Urgent pour demande d’annulation ou changement d’adresse avant envoi, attente très longue ou urgence explicite; high pour livraison, retour ou relance; normal pour renseignement général. Ne réduis pas baseline. Réponds uniquement JSON {items:[{index,priority,action}]} un résultat par index, sans texte additionnel.",maxOutputTokens:1800,responseMimeType:"application/json"}});
+  const r=JSON.parse(result.text);
+  if(!exact(r,["items"])||!Array.isArray(r.items)||r.items.length!==body.items.length||new Set(r.items.map(x=>x?.index)).size!==body.items.length||r.items.some(x=>!exact(x,["index","priority","action"])||!Number.isInteger(x.index)||!body.items[x.index]?.actions.includes(x.action)||!PRIORITY.includes(x.priority)))return {status:"unavailable"};
+  return {status:"ok",engine:"gemini",items:r.items};
+ }catch{return {status:"unavailable"}}
+}

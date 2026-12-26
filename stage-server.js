@@ -2,6 +2,7 @@
 import http from "node:http";
 import {timingSafeEqual} from "node:crypto";
 import {createReadOnlyCatalog, fixtureCatalog, adviseReplacement} from "./replacement-advisor.js";
+import {analyseSac} from "./sac-analysis.js";
 import {createSupportHandler} from "./customer-support.js";
 
 const port=Number(process.env.PORT)||8080;
@@ -64,9 +65,19 @@ function authorized(req){
  const expected=Buffer.from("Bearer "+code);
  return actual.length===expected.length&&timingSafeEqual(actual,expected);
 }
+const sacToken=process.env.VINCENT_SAC_TEST_TOKEN||"";
+function sacAuthorized(req){
+ if(!qaService||process.env.RAILWAY_ENVIRONMENT_NAME!=="test"||!protectedMode||!actualAI||sacToken.length<32||sacToken===code)return false;
+ const actual=Buffer.from(req.headers.authorization||""),expected=Buffer.from("Bearer "+sacToken);
+ return actual.length===expected.length&&timingSafeEqual(actual,expected);
+}
 function send(res,status,data){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(data));}
 const server=http.createServer(async(req,res)=>{
   if(req.method==="GET"&&(req.url==="/health"||req.url==="/"))return send(res,200,{status:"ok",mode:"isolated-test",model:hasGemini?"gemini":"simulated",shopify:catalog.configured?"read-only":false,transactions:false,protected:protectedMode});
+  if(req.method==="POST"&&req.url==="/test/sac-analysis"){
+   if(!sacAuthorized(req))return send(res,401,{status:"unauthorized"});
+   try{let raw="";for await(const chunk of req){raw+=chunk;if(raw.length>6000)return send(res,413,{status:"invalid_input"});}const result=await analyseSac({body:JSON.parse(raw),ai:actualAI,model});return send(res,result.status==="ok"?200:result.status==="invalid_input"?400:503,result);}catch{return send(res,400,{status:"invalid_input"});}
+  }
   if(req.method!=="POST"||!["/test/support","/test/replacements","/test/replacement-verify","/test/replacement-options"].includes(req.url))return send(res,404,{status:"not_found"});
   if(!authorized(req))return send(res,401,{status:"unauthorized"});
   try{
@@ -90,3 +101,4 @@ async function qaAdvisorSmoke(){
  }catch(e){console.warn("[QA-ADVISOR] FAIL "+JSON.stringify({model,...safeErrorCode(e)}));}
 }
 server.listen(port,"::",()=>{console.log("Vincent isolated test listening",port);void qaAdvisorSmoke();});
+

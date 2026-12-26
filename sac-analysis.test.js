@@ -15,3 +15,11 @@ test("chronological conversation accepts strictly categorical turns and explicit
 test("general store hours and weekday are allowed structured facts without branch or customer identifiers",()=>{
  assert.equal(validSacInput({lang:"fr",topics:["store"],signals:["store_hours","sunday"],sizes:[],colors:[],order:null}),true);
 });
+test("model may propose one whitelisted action only; arbitrary or missing action fails closed",async()=>{
+ const input={...body,allowedActions:["prepare_exchange","general_reply"]};
+ assert.equal(validSacInput(input),true);assert.equal(validSacInput({...input,allowedActions:["charge_card"]}),false);
+ const result=action=>({models:{generateContent:async()=>({text:JSON.stringify({draft:"Bonjour",recommendation:"Vérifier",action})})}});
+ assert.equal((await analyseSac({body:input,ai:result("prepare_exchange")})).action,"prepare_exchange");
+ assert.equal((await analyseSac({body:input,ai:result("prepare_replacement")})).status,"unavailable");
+ assert.equal((await analyseSac({body:input,ai:result(undefined)})).status,"unavailable");
+});

@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "description": "Vincent d'Amérique AI Shopping Assistant",
   "type": "module",
-  "main": "server.js",
+  "main": "web-stock-test.mjs",
   "scripts": {
-    "start": "node server.js"
+    "start": "node web-stock-test.mjs"
   },
   "engines": {
     "node": "22.x"

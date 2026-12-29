@@ -30,7 +30,12 @@ async function lookup(ids,country) {
         signal:AbortSignal.timeout(12000)
       });
       const json = await response.json();
-      if(!response.ok || json.errors?.length || !Array.isArray(json.data?.nodes)) throw new Error('upstream query');
+      if(!response.ok) throw new Error('http_'+response.status);
+      if(json.errors?.length) {
+        const messages=json.errors.map(e=>String(e.message)).join(' ');
+        throw new Error(/access denied|permission|scope/i.test(messages)?'inventory_scope':/doesn.t exist|cannot query|undefined field/i.test(messages)?'query_field':'graphql_error');
+      }
+      if(!Array.isArray(json.data?.nodes)) throw new Error('empty_response');
       json.data.nodes.forEach((node,i)=>{
         const id = unseen[i];
         const status = node && node.id === 'gid://shopify/ProductVariant/'+id ? stockState(node) : null;
@@ -60,7 +65,7 @@ const server = http.createServer(async(req,res)=>{
     try {
       const ids=['40024497389632','40024497455168','40024497487936'];
       return send(res,200,{states:await lookup(ids,'CA'),checkedAt:new Date().toISOString()});
-    } catch { return send(res,502,{error:'availability temporarily unavailable'}); }
+    } catch(error) { return send(res,502,{error:'availability temporarily unavailable', diagnostic:/^(configuration|http_\d+|inventory_scope|query_field|graphql_error|empty_response|busy)$/.test(error.message)?error.message:'network'}); }
   }
   if(req.method!=='POST'||path!=='/availability') return send(res,404,{error:'not found'});
   if(req.headers.origin && !allowedOrigins.has(req.headers.origin)) return send(res,403,{error:'origin'});

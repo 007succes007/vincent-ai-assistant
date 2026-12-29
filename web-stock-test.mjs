@@ -17,7 +17,7 @@ export function stockState(variant) {
   return null;
 }
 async function lookup(ids,country) {
-  if (!/^[a-z0-9-]+\.myshopify\.com$/.test(domain) || !token) throw new Error('configuration');
+  if (!['vincentdamerique.myshopify.com','vincentdamerique.com','www.vincentdamerique.com'].includes(domain) || !token) throw new Error('configuration');
   const now = Date.now();
   const unseen = ids.filter(id=>!cache.has(country+':'+id) || cache.get(country+':'+id).until<=now);
   if(unseen.length) {
@@ -56,6 +56,12 @@ const server = http.createServer(async(req,res)=>{
   const path = new URL(req.url,'http://localhost').pathname;
   if(req.method==='OPTIONS') return send(res,204,{});
   if(req.method==='GET' && path==='/health') return send(res,200,{service:'VDA Web Stock TEST',configured:Boolean(token && domain),version});
+  if(req.method==='GET' && path==='/test-availability') {
+    try {
+      const ids=['40024497389632','40024497455168','40024497487936'];
+      return send(res,200,{states:await lookup(ids,'CA'),checkedAt:new Date().toISOString()});
+    } catch { return send(res,502,{error:'availability temporarily unavailable'}); }
+  }
   if(req.method!=='POST'||path!=='/availability') return send(res,404,{error:'not found'});
   if(req.headers.origin && !allowedOrigins.has(req.headers.origin)) return send(res,403,{error:'origin'});
   const address = String(req.headers['x-real-ip']||req.socket.remoteAddress||'unknown');

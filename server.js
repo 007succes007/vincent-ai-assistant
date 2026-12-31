@@ -1,3 +1,4 @@
+import { createSupportHandler } from "./customer-support.js";
 import {
   verifyShopifyProxy,
   limitProxyRequests
@@ -620,6 +621,7 @@ app.get("/health", (req, res) => {
       process.env.SHOPIFY_STOREFRONT_TOKEN
     ),
 
+    customerCareSupport: true,
     cartEngineConfigured:
       typeof calculateCart === "function"
   });
@@ -941,6 +943,10 @@ app.get("/proxy", verifyShopifyProxy, (req, res) => {
     proxy: true
   });
 });
+
+// Customer Care: isolated advisory endpoint, no transaction tools or order data.
+app.get("/proxy/support",verifyShopifyProxy,(req,res)=>res.json({status:"ok",support:true}));
+app.post("/proxy/support",verifyShopifyProxy,limitProxyRequests,createSupportHandler({ai,model:MODEL}));
 
 // Conversation depuis la boutique Shopify
 app.post(
